@@ -45,7 +45,7 @@ const BUILTIN_TYPES = [
     note: 'Dance adds bone-friendly impact and footwork for balance.' },
   { id: 'swim', name: 'Swim', sport: 'Swimming', styleLabel: 'Stroke', styles: ['Breaststroke', 'Freestyle', 'Mixed'],
     fields: [{ id: 'laps', label: 'Laps', kind: 'number' }, { id: 'water', label: 'Water', kind: 'choice', options: ['Cold', 'Cool', 'Warm'] }],
-    settingLabel: 'Where', settings: ['Apartment pool', 'Barton Springs', 'Other'], counts: ['Cardio', 'Calm'],
+    settingLabel: 'Where', settings: ['Pool', 'Open water', 'Other'], counts: ['Cardio', 'Calm'],
     note: 'Swimming puts little load on bone, so pair it with lifting.' },
   { id: 'climb', name: 'Climbing', sport: 'Climbing', styleLabel: 'Type', styles: ['Bouldering', 'Top rope', 'Auto belay'],
     fields: [{ id: 'grade', label: 'Hardest', kind: 'text' }, { id: 'sends', label: 'Sends', kind: 'number' }],
@@ -61,7 +61,7 @@ const BUILTIN_TYPES = [
     note: 'Counts as a mobility and balance day.' }
 ];
 
-const PLAN = { // Block 2 targets: [sets, low, high, template]
+const PLAN = { // starter full-body plan: [sets, low, high, template]
   'box-jump': [3, 5, 5, 'a'], 'back-squat': [3, 6, 8, 'a'], 'negative-pull-up': [3, 3, 3, 'a'], 'romanian-deadlift': [3, 8, 10, 'a'],
   'push-up': [3, 6, 12, 'a'], 'leg-press': [2, 10, 12, 'a'], 'hollow-body-hold': [3, 20, 30, 'a'],
   'dead-hang': [3, 15, 30, 'b'], 'trap-bar-deadlift': [3, 5, 6, 'b'], 'assisted-pull-up': [3, 6, 8, 'b'], 'barbell-hip-thrust': [3, 8, 10, 'b'],
@@ -87,46 +87,24 @@ function seed() {
   const skills = {};
   (window.SEED_SKILLS || []).forEach((s) => {
     skills[s.id] = { name: s.name, sport: s.sport, cat: s.cat, time: s.time, steps: s.steps, step: 0, history: [], linked: LINKS[s.id] || [],
-      active: ['pull-up', 'l-sit', 'crow-pose', 'freestyle', 'bachata-turns'].includes(s.id), archived: false };
+      active: ['pull-up', 'push-up'].includes(s.id), archived: false };
   });
   const types = {}; BUILTIN_TYPES.forEach((t) => { types[t.id] = Object.assign(clone(t), { builtIn: true, hidden: false }); });
   const sessions = {};
-  const H = {
-    a: { 'squat-jump': [[null, 5], [null, null, 'Done'], null, [null, 5], null, [null, 5]], 'back-squat': [[50, 10, 'Back squat'], [70, 10], [70, 10], [30, 8, 'Front squat, 8-10 reps'], [70, 10], [90, 8]],
-      'romanian-deadlift': [[30, 10], [50, 10], [50, 10], [30, 12], [40, 10], [50, 8]], 'dumbbell-bench-press': [[40, 12], [50, 9], [50, 10], [50, 10], [50, 10], [60, 10]],
-      'lat-pulldown': [[60, 10], [70, 10], [70, 10], [70, 10], [70, 10], [70, 10]], 'walking-lunge': [[25, 5], [15, 10], [15, 10], [15, 10], [15, 10, 'Swapped for cable kickback'], null],
-      'leg-press': [null, null, null, null, null, [90, 10, 'Swapped in for lunges']], 'dumbbell-lateral-raise': [[8, 15], [8, 15], [8, 15], [10, 15], [5, 8, 'Cable'], null],
-      'dead-bug': [[null, 10], [null, 10], [null, 10], [null, 10], [null, 10], [null, 10]] },
-    b: { 'box-jump': [[null, 5], null, null, [null, 5], null, null], 'trap-bar-deadlift': [[50, 8], [70, 10], [70, 8], [70, 8], [70, 8], [50, 12]],
-      'barbell-hip-thrust': [[90, 12], [90, 12], [90, 10], [90, 12], [90, 12], [115, 8]], 'dumbbell-shoulder-press': [[40, 12], [50, 8], [40, 10], [40, 10], [40, 10], [40, 10]],
-      'seated-cable-row': [[40, 12], [50, 10], [50, 10], [50, 12], [50, 10], [50, 12]], 'bulgarian-split-squat': [[18, 10], [20, 10], [20, 10], [20, 10], [20, 10], [20, 10]],
-      'farmer-s-carry': [[88, 30], [45, 30, 'Overhead carry'], [106, 20], [106, 20], [126, 20], [126, 10]] }
-  };
-  ['a', 'b'].forEach((k) => {
-    for (let w = 0; w < 6; w++) {
-      const entries = [];
-      Object.entries(H[k]).forEach(([ex, weeks]) => {
-        const v = weeks[w]; if (!v || !exercises[ex]) return;
-        entries.push({ ex, note: v[2] || '', sets: v[1] == null ? [] : [{ w: v[0], r: v[1] }] });
-      });
-      if (entries.length) sessions['b1' + k + w] = { kind: 'gym', date: null, block: 'Block 1', week: w + 1, template: k, entries, minutes: null, effort: null, mood: null, note: 'Imported from Block 1', ts: 0 };
-    }
-  });
   return {
     v: 2,
-    settings: { block: { name: 'Block 2', n: 2, start: '2027-01-04', weeks: 6 }, targets: { strength: 2, mobility: 5, activity: 150 },
+    settings: { block: { name: 'Block 1', n: 1, start: monday(today()), weeks: 6 }, targets: { strength: 2, mobility: 5, activity: 150 },
       quick: ['gym', 'mobility', 'hike', 'dance', 'swim', 'calisthenics'], mig: 2 },
     templates: {
-      a: { name: 'Workout A', items: Object.keys(PLAN).filter((k) => PLAN[k][3] === 'a') },
-      b: { name: 'Workout B', items: Object.keys(PLAN).filter((k) => PLAN[k][3] === 'b') }
+      a: { name: 'Full body A', items: Object.keys(PLAN).filter((k) => PLAN[k][3] === 'a') },
+      b: { name: 'Full body B', items: Object.keys(PLAN).filter((k) => PLAN[k][3] === 'b') }
     },
     exercises, skills, types, sessions, routine: ROUTINE.filter((id) => exercises[id]),
     steps: {},
-    legacySteps: [{ block: 'Block 1', week: 1, avg: 5512 }, { block: 'Block 1', week: 2, avg: 10092 }, { block: 'Block 1', week: 3, avg: 4401 },
-      { block: 'Block 1', week: 4, avg: 3626 }, { block: 'Block 1', week: 5, avg: 4378 }, { block: 'Block 1', week: 6, avg: 4592 }],
+    legacySteps: [],
     insights: {
       i1: { name: 'What makes me feel best', m: 'mood', f: 'activities', g: 'type', v: 'bars', r: 'all', pinned: true },
-      i2: { name: 'Dance styles', m: 'sessions', f: 'type:dance', g: 'style', v: 'bars', r: 'year', pinned: true }
+      i2: { name: 'How consistent am I?', m: 'sessions', f: 'all', g: 'time', v: 'calendar', r: '3m', pinned: true }
     },
     draft: null
   };
@@ -1120,7 +1098,7 @@ if (window.CloudSync) {
     setState: (next) => { const d = valid(next); if (!d) return; S = normalize(d); ready = true; render(); },
     onStatus: (st, api) => { pill(st, api); if (st.status !== 'loading') ready = true; },
     validate: valid,
-    hasContent: (s) => !!(s && s.sessions && Object.keys(s.sessions).length),
+    hasContent: (s) => !!(s && s.sessions && Object.keys(s.sessions).length),  // only real logs are uploaded on first sign-in
     isBusy: busy
   });
   setTimeout(() => { ready = true; }, 15000);

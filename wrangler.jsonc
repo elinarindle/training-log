@@ -1,0 +1,27 @@
+{
+  // Worker settings for the training log.
+  "name": "training-log",
+  "main": "src/index.js",
+  "compatibility_date": "2026-06-01",
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": true
+  },
+  "vars": {
+    // Unique name for this app's rows in the shared user_state table. Never reuse "bingo".
+    "APP_NAME": "training"
+    // Optional extra safety: verify the Access token in the Worker too.
+    // "ACCESS_TEAM_DOMAIN": "your-team.cloudflareaccess.com",
+    // "ACCESS_AUD": "your-access-application-aud-tag"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "tracker-db",
+      // Copy the ID of tracker-db from your bingo project's wrangler.jsonc,
+      // or from the dashboard: Storage & Databases > D1 > tracker-db.
+      "database_id": "[YOUR-TRACKER-DB-ID]"
+    }
+  ]
+}

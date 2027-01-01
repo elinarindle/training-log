@@ -21,7 +21,7 @@
       "database_name": "tracker-db",
       // Copy the ID of tracker-db from your bingo project's wrangler.jsonc,
       // or from the dashboard: Storage & Databases > D1 > tracker-db.
-      "database_id": "[YOUR-TRACKER-DB-ID]"
+      "database_id": "2d0866f9-fba3-408f-ab33-5b70583e2fd4"
     }
   ]
 }

@@ -111,3 +111,5 @@ svg.chart{width:100%;display:block}
 details summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weight:700}
 .danger{color:#b3261e}
 .hide{display:none!important}
+.tilebtn{border:0;text-align:left;width:100%;font:inherit;color:inherit;cursor:pointer}
+.tilebtn:active{background:#e9e9e9}

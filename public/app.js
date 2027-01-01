@@ -51,10 +51,10 @@ const BUILTIN_TYPES = [
     fields: [{ id: 'grade', label: 'Hardest', kind: 'text' }, { id: 'sends', label: 'Sends', kind: 'number' }],
     settingLabel: 'Focus', settings: ['Volume', 'Projecting', 'Technique'], counts: ['Grip', 'Strength', 'Skill'],
     note: 'Counts toward your grip and pull-up work.' },
-  { id: 'hike', name: 'Hike or walk', sport: 'Hiking', styleLabel: 'Type', styles: ['Walk', 'Hike', 'Trail run'],
-    fields: [{ id: 'miles', label: 'Miles', kind: 'distance', unit: 'mi' }, { id: 'climb', label: 'Climb', kind: 'number', unit: 'ft' }, { id: 'steps', label: 'Steps', kind: 'number' }],
+  { id: 'hike', name: 'Walk or hike', sport: 'Hiking', styleLabel: 'Type', styles: ['Walk', 'Hike', 'Trail run'],
+    fields: [{ id: 'miles', label: 'Miles', kind: 'distance', unit: 'mi' }, { id: 'climb', label: 'Climb', kind: 'number', unit: 'ft' }],
     settingLabel: 'Terrain', settings: ['City', 'Trail', 'Hills'], counts: ['Cardio', 'Impact'],
-    note: 'Hills and downhills add impact for bone.' },
+    note: 'Walking minutes count toward your weekly activity. Hills and downhills add impact for bone.' },
   { id: 'mindbody', name: 'Mind-body', sport: 'Mind-body', styleLabel: 'Practice', styles: ['Yoga', 'Tai chi', 'Pilates', 'Barre', 'Breathwork'],
     fields: [{ id: 'format', label: 'Class or video', kind: 'choice', options: ['Class', 'Video', 'Self-guided'] }, { id: 'focus', label: 'Focus', kind: 'choice', options: ['Balance', 'Flexibility', 'Strength', 'Calm'] }],
     settingLabel: 'Setting', settings: ['Studio', 'At home', 'Outdoors'], counts: ['Balance', 'Mobility', 'Calm'],
@@ -114,8 +114,8 @@ function seed() {
   });
   return {
     v: 2,
-    settings: { block: { name: 'Block 2', n: 2, start: '2027-01-04', weeks: 6 }, targets: { strength: 2, mobility: 5, steps: 6000 },
-      quick: ['gym', 'mobility', 'dance', 'swim', 'calisthenics'] },
+    settings: { block: { name: 'Block 2', n: 2, start: '2027-01-04', weeks: 6 }, targets: { strength: 2, mobility: 5, activity: 150 },
+      quick: ['gym', 'mobility', 'hike', 'dance', 'swim', 'calisthenics'], mig: 2 },
     templates: {
       a: { name: 'Workout A', items: Object.keys(PLAN).filter((k) => PLAN[k][3] === 'a') },
       b: { name: 'Workout B', items: Object.keys(PLAN).filter((k) => PLAN[k][3] === 'b') }
@@ -134,7 +134,16 @@ function seed() {
 function normalize(s) {
   const base = seed();
   for (const k of Object.keys(base)) if (s[k] == null) s[k] = base[k];
+  const mig = (s.settings && s.settings.mig) || 0;
   s.settings = Object.assign({}, base.settings, s.settings);
+  s.settings.targets = Object.assign({}, base.settings.targets, s.settings.targets);
+  if (mig < 2) { // steps are no longer tracked: walking minutes count as activity instead
+    const h = s.types && s.types.hike;
+    if (h) { h.fields = (h.fields || []).filter((f) => f.id !== 'steps'); if (h.name === 'Hike or walk') h.name = 'Walk or hike'; h.note = base.types.hike.note; }
+    delete s.settings.targets.steps;
+    if (!s.settings.quick.includes('hike')) s.settings.quick.splice(1, 0, 'hike');
+    s.settings.mig = 2;
+  }
   return s;
 }
 const valid = (d) => (d && typeof d === 'object' && d.v === 2 && d.exercises && d.sessions ? d : null);
@@ -152,7 +161,7 @@ function save() {
 
 /* ---------------- ui state (not saved) ---------------- */
 const ui = { view: 'home', form: {}, libTab: 'strength', libPat: 'Squat', libArea: 'Hips', q: '', exId: null, skillId: null, skillEdit: false,
-  typeId: null, builder: null, insId: null, ins: null, range: '4w', filter: 'all', armed: null, addPat: null, addSearch: '', sessionId: null, mobAdd: false };
+  typeId: null, builder: null, insId: null, ins: null, range: '4w', filter: 'all', armed: null, addPat: null, addSearch: '', sessionId: null, mobAdd: false, hFilter: 'all', prevView: 'home' };
 
 function toast(t) { const el = $('#toast'); el.textContent = t; el.classList.add('show'); clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove('show'), 2200); }
 const busy = () => { const a = document.activeElement; return !!(a && $('#app').contains(a) && /INPUT|TEXTAREA|SELECT/.test(a.tagName)); };
@@ -216,8 +225,8 @@ function weekSummary(wk) {
   const actMin = sum(ss.filter((s) => isActivity(s.kind)).map((s) => s.minutes || 0));
   const acts = uniq(ss.filter((s) => isActivity(s.kind)).map((s) => kindName(s.kind)));
   const pats = uniq(ss.filter((s) => s.kind === 'gym').flatMap((s) => (s.entries || []).map((e) => S.exercises[e.ex] && S.exercises[e.ex].pattern)));
-  const stepDays = Object.entries(S.steps).filter(([d]) => d >= wk && d < end).map(([, v]) => v);
-  return { ss, strength, mobDays, balDays, practices, actMin, acts, pats, stepsAvg: stepDays.length ? Math.round(sum(stepDays) / stepDays.length) : null };
+  const walkMin = sum(ss.filter((s) => s.kind === 'hike').map((s) => s.minutes || 0));
+  return { ss, strength, mobDays, balDays, practices, actMin, acts, pats, walkMin };
 }
 function skillsFor(kind, style, entries) {
   const list = skillList();
@@ -249,10 +258,10 @@ function go(view, extra) { Object.assign(ui, extra || {}); ui.view = view; ui.ar
 function render(force) {
   if (!force && busy()) { pending = true; return; }
   pending = false;
-  const V = { home: vHome, log: vLog, library: vLibrary, exercise: vExercise, skill: vSkill, builder: vBuilder, stats: vStats, insight: vInsight, settings: vSettings, session: vSession };
+  const V = { home: vHome, log: vLog, library: vLibrary, exercise: vExercise, skill: vSkill, builder: vBuilder, stats: vStats, insight: vInsight, settings: vSettings, session: vSession, history: vHistory };
   $('#app').innerHTML = (V[ui.view] || vHome)();
   document.querySelectorAll('.tabs button').forEach((b) => {
-    const v = b.dataset.v; const on = v === ui.view || (v === 'library' && ['exercise', 'skill', 'builder'].includes(ui.view)) || (v === 'stats' && ui.view === 'insight') || (v === 'home' && ['log', 'settings', 'session'].includes(ui.view));
+    const v = b.dataset.v; const on = v === ui.view || (v === 'library' && ['exercise', 'skill', 'builder'].includes(ui.view)) || (v === 'stats' && ui.view === 'insight') || (v === 'home' && ['log', 'settings', 'session', 'history'].includes(ui.view));
     b.classList.toggle('on', on); if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
   });
   for (const [id, v] of Object.entries(ui.form)) { const el = document.getElementById(id); if (el && el.type !== 'file') { if (el.type === 'checkbox') el.checked = v; else el.value = v; } }
@@ -290,7 +299,6 @@ function vHome() {
   const hits = weeks.filter((w) => w.hit).length;
   const pins = Object.entries(S.insights).filter(([, x]) => x.pinned);
   const recent = dated().reverse().slice(0, 5);
-  const stepVal = S.steps[t] != null ? S.steps[t] : '';
   return `
   <div class="stack" style="gap:4px"><span class="muted">${esc(fmt(t, { weekday: 'long', month: 'short', day: 'numeric' }))} · ${esc(b.name)}, week ${Math.min(wkn, b.weeks)} of ${b.weeks}</span>
     <div class="between"><h1>${greet}</h1><button type="button" class="btn ghost" data-a="nav" data-v="settings">Settings</button></div></div>
@@ -310,15 +318,12 @@ function vHome() {
   <section class="stack">
     <div class="between"><h2>This week</h2><span class="muted">${sum0.strength >= tg.strength ? 'Minimum week: done' : 'Minimum week: ' + sum0.strength + ' of ' + tg.strength + ' strength'}</span></div>
     <div class="g2">
-      ${tile('Strength', sum0.strength + '/' + tg.strength, 'sessions', sum0.strength / tg.strength, sum0.pats.length + ' of 6 patterns hit')}
-      ${tile('Mobility', sum0.mobDays + '/' + tg.mobility, 'days', sum0.mobDays / tg.mobility, 'Balance ' + sum0.balDays + (sum0.balDays === 1 ? ' day' : ' days'))}
-      ${tile('Skills', sum0.practices, 'practices', Math.min(1, sum0.practices / 5), skillList().filter((k) => k.active).length + ' skills in focus')}
-      ${tile('Activity', sum0.actMin, 'min', Math.min(1, sum0.actMin / 150), sum0.acts.join(', ') || 'Nothing yet')}
+      ${tile('Strength', sum0.strength + '/' + tg.strength, 'sessions', sum0.strength / tg.strength, sum0.pats.length + ' of 6 patterns hit', 'data-a="history" data-k="gym"')}
+      ${tile('Mobility', sum0.mobDays + '/' + tg.mobility, 'days', sum0.mobDays / tg.mobility, 'Balance ' + sum0.balDays + (sum0.balDays === 1 ? ' day' : ' days'), 'data-a="history" data-k="mobility"')}
+      ${tile('Skills', sum0.practices, 'practices', Math.min(1, sum0.practices / 5), skillList().filter((k) => k.active).length + ' skills in focus', 'data-a="skillsLib"')}
+      ${tile('Activity', sum0.actMin + '/' + tg.activity, 'min', sum0.actMin / tg.activity, [sum0.walkMin ? 'Walking ' + sum0.walkMin + ' min' : ''].concat(sum0.acts.filter((x) => x !== kindName('hike'))).filter(Boolean).join(' · ') || 'Walks, dance and swims all count', 'data-a="history" data-k="activities"')}
     </div>
-    <div class="soft" style="flex-direction:row;align-items:flex-end;gap:8px">
-      <label class="f" style="flex:1">Steps today${sum0.stepsAvg != null ? ' · week average ' + sum0.stepsAvg.toLocaleString() : ''}<input id="steps-today" type="number" inputmode="numeric" placeholder="Floor ${tg.steps.toLocaleString()}" value="${esc(stepVal)}" data-f></label>
-      <button type="button" class="btn" data-a="saveSteps">Save</button>
-    </div>
+    <p class="muted">Activity counts every minute of walking, dancing, swimming and more. Experts suggest 150 to 300 minutes of moderate activity a week.</p>
   </section>
 
   <section class="stack" style="gap:8px">
@@ -333,12 +338,12 @@ function vHome() {
   </section>
 
   <section class="stack" style="gap:0">
-    <h2 style="margin-bottom:4px">Recent</h2>
+    <div class="between" style="margin-bottom:4px"><h2>Recent</h2><button type="button" class="btn ghost" data-a="history" data-k="all">See all</button></div>
     ${recent.length ? `<div class="list">${recent.map((s) => `<button type="button" class="item" data-a="openSession" data-id="${esc(s.id)}"><span><b>${esc(sessionTitle(s))}</b><small>${esc(fmt(s.date, { weekday: 'short', month: 'short', day: 'numeric' }))} · ${esc(sessionSub(s))}</small></span><span class="tag${countsFor(s)[0] ? ' acc' : ''}">${esc(countsFor(s)[0] || kindName(s.kind))}</span></button>`).join('')}</div>` : '<p class="muted">Nothing logged yet. Tap + to log your first session.</p>'}
   </section>`;
 }
-function tile(name, val, unit, frac, sub) {
-  return `<div class="soft" style="gap:6px"><span style="font-size:13px;font-weight:700">${esc(name)}</span><span class="num">${esc(val)} <span style="font:600 12px Inter,sans-serif;color:var(--sub)">${esc(unit)}</span></span><div class="barwrap"><i style="width:${pct(Math.min(1, frac || 0), 1)}"></i></div><span class="muted" style="font-size:12px">${esc(sub)}</span></div>`;
+function tile(name, val, unit, frac, sub, attrs) {
+  return `<button type="button" class="soft tilebtn" ${attrs || ''} style="gap:6px"><span style="font-size:13px;font-weight:700">${esc(name)}</span><span class="num">${esc(val)} <span style="font:600 12px Inter,sans-serif;color:var(--sub)">${esc(unit)}</span></span><div class="barwrap"><i style="width:${pct(Math.min(1, frac || 0), 1)}"></i></div><span class="muted" style="font-size:12px">${esc(sub)}</span></button>`;
 }
 function upNext(w) {
   const tg = S.settings.targets; const t = today();
@@ -358,10 +363,11 @@ function sessionTitle(s) {
   if (s.kind === 'gym') return S.templates[s.template] ? S.templates[s.template].name : 'Strength session';
   if (s.kind === 'mobility') return 'Mobility routine';
   if (s.kind === 'calisthenics') return 'Calisthenics';
-  return [s.style, kindName(s.kind)].filter(Boolean).join(' · ');
+  return s.style || kindName(s.kind);
 }
 function sessionSub(s) {
   const bits = [];
+  if (isActivity(s.kind) && s.style) bits.push(kindName(s.kind));
   if (s.kind === 'gym') bits.push((s.entries || []).length + ' exercises');
   if (s.kind === 'mobility') bits.push(Object.keys(s.mob || {}).length + ' moves');
   if (s.minutes) bits.push(s.minutes + ' min');
@@ -489,11 +495,39 @@ function skillLogRow(s, d) {
   </div>`;
 }
 
+/* ================= HISTORY ================= */
+function vHistory() {
+  const f = ui.hFilter;
+  const filters = [['all', 'Everything'], ['gym', 'Strength'], ['mobility', 'Mobility'], ['skills', 'Skills'], ['activities', 'Activity'], ['calisthenics', 'Calisthenics']].concat(typeList().map((t) => [t.id, t.name]));
+  const match = (s) => f === 'all' || (f === 'gym' && s.kind === 'gym') || (f === 'mobility' && (s.kind === 'mobility' || countsFor(s).includes('Mobility'))) ||
+    (f === 'activities' && isActivity(s.kind)) || s.kind === f;
+  let rows = [];
+  if (f !== 'skills') rows = sessList().filter(match).map((s) => ({ date: s.date, block: s.block, week: s.week, ts: s.ts || 0, html: `<button type="button" class="item" data-a="openSession" data-id="${esc(s.id)}"><span><b>${esc(sessionTitle(s))}</b><small>${s.date ? esc(fmt(s.date, { weekday: 'short', month: 'short', day: 'numeric' })) + ' · ' : ''}${esc(sessionSub(s))}</small></span><span class="tag${countsFor(s)[0] ? ' acc' : ''}">${esc(countsFor(s)[0] || kindName(s.kind))}</span></button>`, min: Number(s.minutes) || 0 }));
+  if (f === 'skills' || f === 'all') {
+    skillList().forEach((k) => (k.history || []).forEach((h, i) => {
+      if (f === 'all' && h.source !== 'practice') return; // practice inside a session already shows with that session
+      rows.push({ date: h.date, ts: i, min: 0, html: `<button type="button" class="item" data-a="openSkill" data-id="${esc(k.id)}"><span><b>${esc(k.name)}${h.source && h.source !== 'practice' ? ' · ' + esc(h.source) : ''}</b><small>${esc(fmt(h.date, { weekday: 'short', month: 'short', day: 'numeric' }))} · Step ${h.step + 1}${h.text ? ': ' + esc(h.text) : ''}</small></span><span class="tag${h.passed ? ' acc' : ''}">${h.passed ? 'Passed' : 'Skill'}</span></button>` });
+    }));
+  }
+  const datedRows = rows.filter((r) => r.date).sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : b.ts - a.ts));
+  const legacy = rows.filter((r) => !r.date).sort((a, b) => (b.week || 0) - (a.week || 0));
+  const months = uniq(datedRows.map((r) => r.date.slice(0, 7)));
+  const mins = sum(rows.map((r) => r.min));
+  return `${backBtn('Back')}
+  <div class="stack" style="gap:4px"><h1>History</h1><span class="muted">${rows.length} ${f === 'skills' ? 'skill practices' : 'entries'}${mins ? ' · ' + (mins >= 120 ? Math.round(mins / 6) / 10 + ' hours' : mins + ' minutes') + ' logged' : ''}</span></div>
+  <div class="row">${filters.map(([k, l]) => chip(l, f === k, `data-a="hFilter" data-k="${esc(k)}"`)).join('')}</div>
+  <div class="stack" style="gap:0">
+    ${months.map((m) => `<div class="grouphead"><h3>${esc(pd(m + '-01').toLocaleDateString(undefined, { month: 'long', year: 'numeric' }))}</h3><span class="muted">${datedRows.filter((r) => r.date.startsWith(m)).length}</span></div>` + datedRows.filter((r) => r.date.startsWith(m)).map((r) => r.html).join('')).join('')}
+    ${legacy.length ? `<div class="grouphead"><h3>${esc(legacy[0].block || 'Imported')}</h3><span class="muted">Imported, no dates</span></div>` + legacy.map((r) => r.html.replace('<small>', '<small>Week ' + esc(r.week) + ' · ')).join('') : ''}
+    ${rows.length ? '' : '<p class="muted" style="padding-top:12px">Nothing logged here yet.</p>'}
+  </div>`;
+}
+
 /* ================= SESSION DETAIL ================= */
 function vSession() {
   const s = S.sessions[ui.sessionId]; if (!s) return '<p class="muted">Session not found.</p>' + backBtn();
   const t = S.types[s.kind];
-  return `${backBtn('Back')}
+  return `${backBtn('Back', 'backSession')}
   <div class="stack" style="gap:4px"><span class="muted">${s.date ? esc(fmt(s.date, { weekday: 'long', month: 'long', day: 'numeric' })) : esc((s.block || '') + ', week ' + s.week)}</span><h1>${esc(sessionTitle(s))}</h1></div>
   ${(s.entries || []).length ? `<section class="list">${s.entries.map((e) => `<div class="item"><span><b>${esc(S.exercises[e.ex] ? S.exercises[e.ex].name : e.ex)}</b><small>${esc(fmtSets(S.exercises[e.ex], e.sets))}${e.note ? ' · ' + esc(e.note) : ''}</small></span></div>`).join('')}</section>` : ''}
   ${s.kind === 'mobility' ? `<p class="muted">${Object.keys(s.mob || {}).map((id) => S.exercises[id] ? S.exercises[id].name : id).map(esc).join(', ')}</p>` : ''}
@@ -661,6 +695,7 @@ function vStats() {
   if (f === 'all') cards.push(smallCards(ss));
   const mine = Object.entries(S.insights);
   return `<div class="between" style="align-items:flex-end"><h1>Stats</h1><button type="button" class="btn" data-a="newInsight">+ Build insight</button></div>
+  <button type="button" class="btn line" style="align-self:flex-start" data-a="history" data-k="all">See every session logged</button>
   <div class="seg">${RANGES.map(([k, l]) => `<button type="button" class="${ui.range === k ? 'on' : ''}" data-a="range" data-k="${k}">${l}</button>`).join('')}</div>
   <div class="row">${filters.map(([k, l]) => chip(l, f === k, `data-a="filter" data-k="${esc(k)}"`)).join('')}</div>
   <section class="g3" style="padding-bottom:8px;border-bottom:2px solid var(--ink)">
@@ -740,18 +775,17 @@ function skillsCard() {
     ${skillList().filter((k) => k.active).map((k) => `<div class="hbar"><span>${esc(k.name)}</span><div class="t"><i class="acc" style="width:${pct(k.step, k.steps.length)}"></i></div><span>${Math.min(k.step + 1, k.steps.length)}/${k.steps.length}</span></div>`).join('')}</section>`;
 }
 function smallCards(ss) {
-  const st = rangeStart(ui.range);
-  const steps = Object.entries(S.steps).filter(([d]) => !st || d >= st).map(([, v]) => v);
-  const avg = steps.length ? Math.round(sum(steps) / steps.length) : null;
-  const legacy = S.legacySteps.length ? Math.round(sum(S.legacySteps.map((x) => x.avg)) / S.legacySteps.length) : null;
-  return `<section class="g2"><div class="card" style="gap:4px;padding:12px"><span class="label">Average steps</span><span class="num">${avg == null ? '–' : avg.toLocaleString()}</span><span class="muted">${legacy ? 'Block 1 average: ' + legacy.toLocaleString() : 'Log steps on the home screen.'}</span></div>
+  const walks = ss.filter((s) => s.kind === 'hike');
+  const wmin = sum(walks.map((s) => Number(s.minutes) || 0));
+  const weeks = Math.max(1, uniq(ss.filter((s) => s.date).map((s) => monday(s.date))).length);
+  return `<section class="g2"><div class="card" style="gap:4px;padding:12px"><span class="label">Walking</span><span class="num">${wmin ? Math.round(wmin / weeks) + ' min' : '–'}</span><span class="muted">${wmin ? 'Per week on average, across ' + walks.length + ' walks.' : 'Log walks as Walk or hike.'}</span></div>
     <div class="card" style="gap:4px;padding:12px"><span class="label">Most logged</span><span class="num" style="font-size:26px">${esc(topKind(ss) || '–')}</span><span class="muted">In this time range.</span></div></section>`;
 }
 function topKind(ss) { const c = {}; ss.forEach((s) => { const k = kindName(s.kind); c[k] = (c[k] || 0) + 1; }); return (Object.entries(c).sort((a, b) => b[1] - a[1])[0] || [])[0]; }
 
 /* ---------------- insight engine ---------------- */
 function measureOptions() {
-  const base = [['sessions', 'Sessions'], ['minutes', 'Minutes'], ['mood', 'Mood after'], ['effort', 'Effort'], ['weight', 'Weight lifted'], ['reps', 'Reps or time'], ['skillsteps', 'Skill steps'], ['steps', 'Steps']];
+  const base = [['sessions', 'Sessions'], ['minutes', 'Minutes'], ['mood', 'Mood after'], ['effort', 'Effort'], ['weight', 'Weight lifted'], ['reps', 'Reps or time'], ['skillsteps', 'Skill steps']];
   typeList().forEach((t) => (t.fields || []).filter((f) => ['number', 'distance', 'rating'].includes(f.kind)).forEach((f) => base.push(['field:' + t.id + ':' + f.id, t.name + ': ' + f.label])));
   return base;
 }
@@ -761,7 +795,7 @@ function forOptions(m) {
     return [['gym', 'All lifts']].concat(PATTERNS.map((p) => ['pat:' + p, p])).concat(used.map((id) => ['ex:' + id, S.exercises[id].name]));
   }
   if (m === 'skillsteps') return [['all', 'All skills']].concat(skillList().map((k) => ['skill:' + k.id, k.name]));
-  if (m === 'steps' || m.startsWith('field:')) return [['all', 'Everything']];
+  if (m.startsWith('field:')) return [['all', 'Everything']];
   return [['all', 'Everything'], ['activities', 'All activities'], ['gym', 'Strength'], ['calisthenics', 'Calisthenics'], ['mobility', 'Mobility']].concat(typeList().map((t) => ['type:' + t.id, t.name]));
 }
 const SPLITS = [['time', 'Over time'], ['type', 'Activity type'], ['style', 'Style'], ['setting', 'Setting'], ['pattern', 'Pattern'], ['exercise', 'Exercise'], ['dow', 'Day of week']];
@@ -771,7 +805,6 @@ const DOW = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 function insightRecords(x) {
   const recs = [];
   const base = (s) => ({ date: s.date, wk: s.date ? monday(s.date) : '0-' + (s.block || '') + '-' + pad(s.week || 0), wl: s.date ? fmt(monday(s.date)) : (s.block || '').replace('Block ', 'B') + ' W' + s.week, type: kindName(s.kind), style: s.style || 'No style', setting: s.setting || 'No setting', dow: s.date ? DOW[(pd(s.date).getDay() + 6) % 7] : null });
-  if (x.m === 'steps') { Object.entries(S.steps).forEach(([d, v]) => { if (inRange({ date: d }, x.r)) recs.push({ date: d, wk: monday(d), wl: fmt(monday(d)), dow: DOW[(pd(d).getDay() + 6) % 7], type: 'Steps', value: v }); }); return recs; }
   if (x.m === 'skillsteps') {
     skillList().forEach((k) => { if (x.f.startsWith('skill:') && x.f !== 'skill:' + k.id) return; (k.history || []).forEach((h) => { if (h.passed && inRange({ date: h.date }, x.r)) recs.push({ date: h.date, wk: monday(h.date), wl: fmt(monday(h.date)), dow: DOW[(pd(h.date).getDay() + 6) % 7], type: k.sport, style: k.name, exercise: k.name, value: 1 }); }); });
     return recs;
@@ -802,9 +835,9 @@ function insightRecords(x) {
   });
   return recs;
 }
-function aggKind(m) { return ['mood', 'effort', 'steps'].includes(m) ? 'avg' : ['weight', 'reps'].includes(m) ? 'max' : 'sum'; }
+function aggKind(m) { return ['mood', 'effort'].includes(m) ? 'avg' : ['weight', 'reps'].includes(m) ? 'max' : 'sum'; }
 function agg(vals, k) { if (!vals.length) return 0; return k === 'avg' ? Math.round(sum(vals) / vals.length * 10) / 10 : k === 'max' ? Math.max(...vals) : sum(vals); }
-function fmtVal(m, v) { return m === 'mood' ? Math.round(v) + '%' : m === 'minutes' ? (v >= 120 ? Math.round(v / 6) / 10 + 'h' : v + ' min') : m === 'weight' ? v + ' lb' : m === 'steps' ? Math.round(v).toLocaleString() : String(v); }
+function fmtVal(m, v) { return m === 'mood' ? Math.round(v) + '%' : m === 'minutes' ? (v >= 120 ? Math.round(v / 6) / 10 + 'h' : v + ' min') : m === 'weight' ? v + ' lb' : String(v); }
 function computeInsight(x) {
   const recs = insightRecords(x); const k = aggKind(x.m);
   const total = agg(recs.map((r) => r.value), k);
@@ -838,7 +871,8 @@ function vInsight() {
     ['Which dance styles do I do most?', { m: 'sessions', f: 'type:dance', g: 'style', v: 'bars', r: 'year' }],
     ['How consistent am I?', { m: 'sessions', f: 'all', g: 'time', v: 'calendar', r: '3m' }],
     ['Which days do I train?', { m: 'sessions', f: 'all', g: 'dow', v: 'bars', r: '3m' }],
-    ['How many minutes of activity?', { m: 'minutes', f: 'activities', g: 'time', v: 'line', r: '3m' }]
+    ['How many minutes of activity?', { m: 'minutes', f: 'activities', g: 'time', v: 'line', r: '3m' }],
+    ['How much do I walk?', { m: 'minutes', f: 'type:hike', g: 'time', v: 'bars', r: '3m' }]
   ];
   const mo = measureOptions(); const fo = forOptions(x.m);
   if (!fo.some((o) => o[0] === x.f)) x.f = fo[0][0];
@@ -872,7 +906,7 @@ function vSettings() {
     <div class="g2"><label class="f">Name<input id="set-bname" value="${esc(b.name)}" data-f></label><label class="f">Number<input id="set-bn" type="number" inputmode="numeric" value="${esc(b.n)}" data-f></label></div>
     <div class="g2"><label class="f">Week 1 starts<input id="set-bstart" type="date" value="${esc(b.start)}" data-f></label><label class="f">Weeks<input id="set-bweeks" type="number" inputmode="numeric" value="${esc(b.weeks)}" data-f></label></div></section>
   <section class="stack"><h2>Minimum week</h2>
-    <div class="g3"><label class="f">Strength sessions<input id="set-str" type="number" inputmode="numeric" value="${esc(tg.strength)}" data-f></label><label class="f">Mobility days<input id="set-mob" type="number" inputmode="numeric" value="${esc(tg.mobility)}" data-f></label><label class="f">Steps floor<input id="set-steps" type="number" inputmode="numeric" value="${esc(tg.steps)}" data-f></label></div>
+    <div class="g3"><label class="f">Strength sessions<input id="set-str" type="number" inputmode="numeric" value="${esc(tg.strength)}" data-f></label><label class="f">Mobility days<input id="set-mob" type="number" inputmode="numeric" value="${esc(tg.mobility)}" data-f></label><label class="f">Activity minutes a week<input id="set-act" type="number" inputmode="numeric" value="${esc(tg.activity)}" data-f></label></div>
     <button type="button" class="btn" data-a="saveSettings">Save block and targets</button></section>
   <section class="stack"><h2>Home shortcuts</h2><p class="muted">Tap to add or remove. They show in the order you pick them.</p>
     <div class="row">${kinds.map((k) => chip(kindName(k), S.settings.quick.includes(k), `data-a="quickToggle" data-k="${esc(k)}"`)).join('')}</div></section>
@@ -921,9 +955,12 @@ const ACTIONS = {
   openSkill: (t, d) => go('skill', { skillId: d.id, skillEdit: false, prev: ['log', 'home', 'library'].includes(ui.view) ? ui.view : 'library' }),
   newExercise: () => go('exercise', { exId: null }),
   openExercise: (t, d) => go('exercise', { exId: d.id }),
-  openSession: (t, d) => go('session', { sessionId: d.id }),
-  deleteSession: (t, d) => { if (ui.armed !== 'del' + d.id) { ui.armed = 'del' + d.id; render(); return; } mut(() => { delete S.sessions[d.id]; }); go('home'); toast('Session deleted'); },
-  saveSteps: () => mut(() => { const v = num(($('#steps-today') || {}).value); if (v == null) delete S.steps[today()]; else S.steps[today()] = v; delete ui.form['steps-today']; toast('Steps saved'); }),
+  openSession: (t, d) => go('session', { sessionId: d.id, prevView: ['history', 'home'].includes(ui.view) ? ui.view : 'home' }),
+  deleteSession: (t, d) => { if (ui.armed !== 'del' + d.id) { ui.armed = 'del' + d.id; render(); return; } mut(() => { delete S.sessions[d.id]; }); go(ui.prevView || 'home'); toast('Session deleted'); },
+  history: (t, d) => go('history', { hFilter: d.k || 'all' }),
+  hFilter: (t, d) => { ui.hFilter = d.k; render(); },
+  skillsLib: () => go('library', { libTab: 'skills', q: '' }),
+  backSession: () => go(ui.prevView || 'home'),
   libTab: (t, d) => { ui.libTab = d.k; render(); },
   libPat: (t, d) => { ui.libPat = d.p; ui.q = ''; render(); },
   libArea: (t, d) => { ui.libArea = d.p; ui.q = ''; render(); },
@@ -960,8 +997,8 @@ const ACTIONS = {
   editInsight: (t, d) => go('insight', { insId: d.id, ins: clone(S.insights[d.id]) }),
   pinInsight: (t, d) => mut(() => { S.insights[d.id].pinned = !S.insights[d.id].pinned; }),
   insSet: (t, d) => { ui.ins[d.k] = d.v; render(); },
-  insIdea: (t, d) => { const ideas = [{ m: 'weight', f: 'ex:back-squat', g: 'time', v: 'line', r: 'all' }, { m: 'mood', f: 'activities', g: 'type', v: 'bars', r: 'year' }, { m: 'sessions', f: 'type:dance', g: 'style', v: 'bars', r: 'year' }, { m: 'sessions', f: 'all', g: 'time', v: 'calendar', r: '3m' }, { m: 'sessions', f: 'all', g: 'dow', v: 'bars', r: '3m' }, { m: 'minutes', f: 'activities', g: 'time', v: 'line', r: '3m' }];
-    const names = ['Is my squat going up?', 'What makes me feel best?', 'Which dance styles do I do most?', 'How consistent am I?', 'Which days do I train?', 'How many minutes of activity?'];
+  insIdea: (t, d) => { const ideas = [{ m: 'weight', f: 'ex:back-squat', g: 'time', v: 'line', r: 'all' }, { m: 'mood', f: 'activities', g: 'type', v: 'bars', r: 'year' }, { m: 'sessions', f: 'type:dance', g: 'style', v: 'bars', r: 'year' }, { m: 'sessions', f: 'all', g: 'time', v: 'calendar', r: '3m' }, { m: 'sessions', f: 'all', g: 'dow', v: 'bars', r: '3m' }, { m: 'minutes', f: 'activities', g: 'time', v: 'line', r: '3m' }, { m: 'minutes', f: 'type:hike', g: 'time', v: 'bars', r: '3m' }];
+    const names = ['Is my squat going up?', 'What makes me feel best?', 'Which dance styles do I do most?', 'How consistent am I?', 'Which days do I train?', 'How many minutes of activity?', 'How much do I walk?'];
     Object.assign(ui.ins, ideas[+d.i], { name: names[+d.i] }); delete ui.form['ins-name']; render(); },
   insPin: () => { ui.ins.pinned = !ui.ins.pinned; render(); },
   saveInsight: (t, d) => mut(() => { const x = ui.ins; if (!x.name) x.name = d.auto; S.insights[ui.insId || 'i' + gid()] = clone(x); toast('Insight saved'); ui.view = 'stats'; ui.ins = null; ui.insId = null; }),
@@ -969,7 +1006,7 @@ const ACTIONS = {
   deleteInsight: () => { if (ui.armed !== 'delins') { ui.armed = 'delins'; render(); return; } mut(() => { delete S.insights[ui.insId]; ui.view = 'stats'; }); },
   saveSettings: () => mut(() => { const v = (id) => ($('#' + id) || {}).value; const b = S.settings.block, tg = S.settings.targets;
     b.name = (v('set-bname') || b.name).trim(); b.n = num(v('set-bn')) || b.n; b.start = v('set-bstart') || b.start; b.weeks = num(v('set-bweeks')) || b.weeks;
-    tg.strength = num(v('set-str')) || tg.strength; tg.mobility = num(v('set-mob')) || tg.mobility; tg.steps = num(v('set-steps')) || tg.steps; ui.form = {}; toast('Saved'); }),
+    tg.strength = num(v('set-str')) || tg.strength; tg.mobility = num(v('set-mob')) || tg.mobility; tg.activity = num(v('set-act')) || tg.activity; ui.form = {}; toast('Saved'); }),
   quickToggle: (t, d) => mut(() => { const q = S.settings.quick; const i = q.indexOf(d.k); if (i >= 0) q.splice(i, 1); else q.push(d.k); }),
   tplRemove: (t, d) => mut(() => { const tp = S.templates[d.id]; tp.items = tp.items.filter((x) => x !== d.ex); }),
   tplNew: () => mut(() => { S.templates['t' + gid()] = { name: 'New template', items: [] }; }),
@@ -1020,7 +1057,6 @@ function saveSession() {
     if (setting === '__new') { setting = (d.newSetting || '').trim() || null; if (setting) { t.settings = t.settings || []; if (!t.settings.includes(setting)) t.settings.push(setting); } }
     s.style = style; s.setting = setting; s.fields = {};
     (t.fields || []).forEach((f) => { const v = d.fields[f.id]; if (v != null && v !== '') s.fields[f.id] = ['number', 'distance', 'rating'].includes(f.kind) ? num(v) : v; });
-    if (s.fields.steps && !S.steps[s.date]) S.steps[s.date] = s.fields.steps;
   }
   // skills: explicit logs, plus linked exercises in a gym session
   const src = kindName(d.kind).toLowerCase();

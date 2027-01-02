@@ -31,11 +31,12 @@ const MEASURES = { w: 'Weight x reps', bw: 'Reps', t: 'Time (seconds)', as: 'Ass
 const DEF_TARGET = { w: [3, 8, 12], bw: [3, 8, 12], t: [3, 20, 40], as: [3, 6, 10], d: [3, 20, 40] };
 const EFFORT = ['Easy', 'Moderate', 'Hard'];
 const MOOD = ['Drained', 'Okay', 'Good', 'Great'];
-const CORE_KINDS = { gym: 'Gym', calisthenics: 'Calisthenics', mobility: 'Mobility' };
+const CORE_KINDS = { gym: 'Gym', calisthenics: 'Calisthenics', mobility: 'Mobility', rest: 'Rest day' };
 const CORE_COUNTS = {
   gym: [['Strength', 'Bone', 'Posture'], 'Heavy lifting is the main driver for muscle and bone.'],
   calisthenics: [['Strength', 'Skill', 'Grip'], 'Body-weight strength and control, done anywhere.'],
-  mobility: [['Mobility', 'Balance'], 'One mobility and balance day toward your week.']
+  mobility: [['Mobility', 'Balance'], 'One mobility and balance day toward your week.'],
+  rest: [['Recovery'], 'Planned rest is part of training: muscles and bones adapt while you recover.']
 };
 
 const BUILTIN_TYPES = [
@@ -85,8 +86,8 @@ function seed() {
       good: e.good, cue: e.cue, sets: p ? p[0] : t[0], lo: p ? p[1] : t[1], hi: p ? p[2] : t[2], archived: false };
   });
   const skills = {};
-  (window.SEED_SKILLS || []).forEach((s) => {
-    skills[s.id] = { name: s.name, sport: s.sport, cat: s.cat, time: s.time, steps: s.steps, step: 0, history: [], linked: LINKS[s.id] || [],
+  (window.SEED_SKILLS || []).forEach((s, i) => {
+    skills[s.id] = { order: i, name: s.name, sport: s.sport, cat: s.cat, time: s.time, steps: s.steps, step: 0, history: [], linked: LINKS[s.id] || [],
       active: ['pull-up', 'push-up'].includes(s.id), archived: false };
   });
   const types = {}; BUILTIN_TYPES.forEach((t) => { types[t.id] = Object.assign(clone(t), { builtIn: true, hidden: false }); });
@@ -94,7 +95,7 @@ function seed() {
   return {
     v: 2,
     settings: { block: { name: 'Block 1', n: 1, start: monday(today()), weeks: 6 }, targets: { strength: 2, mobility: 5, activity: 150 },
-      quick: ['gym', 'mobility', 'hike', 'dance', 'swim', 'calisthenics'], mig: 2 },
+      quick: ['gym', 'mobility', 'hike', 'dance', 'swim', 'calisthenics', 'rest'], quiet: false, mig: 4 },
     templates: {
       a: { name: 'Full body A', items: Object.keys(PLAN).filter((k) => PLAN[k][3] === 'a') },
       b: { name: 'Full body B', items: Object.keys(PLAN).filter((k) => PLAN[k][3] === 'b') }
@@ -122,6 +123,14 @@ function normalize(s) {
     if (!s.settings.quick.includes('hike')) s.settings.quick.splice(1, 0, 'hike');
     s.settings.mig = 2;
   }
+  if (mig < 3) { // skills get a manual order
+    Object.values(s.skills || {}).forEach((k, i) => { if (k.order == null) k.order = i; });
+    s.settings.mig = 3;
+  }
+  if (mig < 4) { // planned rest days
+    if (!s.settings.quick.includes('rest')) s.settings.quick.push('rest');
+    s.settings.mig = 4;
+  }
   return s;
 }
 const valid = (d) => (d && typeof d === 'object' && d.v === 2 && d.exercises && d.sessions ? d : null);
@@ -138,7 +147,7 @@ function save() {
 }
 
 /* ---------------- ui state (not saved) ---------------- */
-const ui = { view: 'home', form: {}, libTab: 'strength', libPat: 'Squat', libArea: 'Hips', q: '', exId: null, skillId: null, skillEdit: false,
+const ui = { view: 'home', form: {}, libTab: 'strength', libPat: 'Squat', libArea: 'Hips', q: '', exId: null, skillId: null, skillEdit: false, skillReorder: false, editHist: null,
   typeId: null, builder: null, insId: null, ins: null, range: '4w', filter: 'all', armed: null, addPat: null, addSearch: '', sessionId: null, mobAdd: false, hFilter: 'all', prevView: 'home' };
 
 function toast(t) { const el = $('#toast'); el.textContent = t; el.classList.add('show'); clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove('show'), 2200); }
@@ -148,7 +157,15 @@ let pending = false;
 /* ---------------- data helpers ---------------- */
 const exList = () => Object.entries(S.exercises).map(([id, e]) => Object.assign({ id }, e));
 const typeList = () => Object.entries(S.types).map(([id, t]) => Object.assign({ id }, t)).filter((t) => !t.hidden);
-const skillList = () => Object.entries(S.skills).map(([id, s]) => Object.assign({ id }, s)).filter((s) => !s.archived);
+const byOrder = (a, b) => (a.order == null ? 999 : a.order) - (b.order == null ? 999 : b.order) || a.name.localeCompare(b.name);
+const skillList = () => Object.entries(S.skills).map(([id, s]) => Object.assign({ id }, s)).filter((s) => !s.archived).sort(byOrder);
+function practiceLabel(h) {
+  const ss = h.sessionId && S.sessions[h.sessionId];
+  if (ss) return (h.auto ? 'Counted from ' : 'During ') + sessionTitle(ss) + (h.auto ? ' (linked exercises)' : '');
+  if (h.source === 'practice') return 'Practiced on its own';
+  if (h.source === 'gym') return h.auto ? 'Counted from a gym session' : 'During a gym session';
+  return h.source ? 'During a ' + h.source + ' session' : 'Practice';
+}
 const kindName = (k) => CORE_KINDS[k] || (S.types[k] && S.types[k].name) || 'Session';
 const isActivity = (k) => !!S.types[k];
 const sessList = () => Object.entries(S.sessions).map(([id, s]) => Object.assign({ id }, s));
@@ -206,6 +223,61 @@ function weekSummary(wk) {
   const walkMin = sum(ss.filter((s) => s.kind === 'hike').map((s) => s.minutes || 0));
   return { ss, strength, mobDays, balDays, practices, actMin, acts, pats, walkMin };
 }
+const showedUp = (wk) => weekSessions(wk).length > 0;
+function weeksInRange(r) {
+  const first = dated()[0]; const st = rangeStart(r) || (first ? first.date : today());
+  const out = []; for (let w = monday(st); w <= monday(today()); w = addDays(w, 7)) out.push(w);
+  return out;
+}
+/* Milestones are worked out from what you logged, so they update when you edit or delete things. */
+function milestones() {
+  const out = []; const seenK = new Set(), seenSt = new Set(), seenEx = new Set(), best = {};
+  sessList().sort(sessOrder).forEach((s) => {
+    const push = (text, kind) => { if (s.date) out.push({ date: s.date, text, kind, a: `data-a="openSession" data-id="${esc(s.id)}"`, key: s.id + '|' + text }); };
+    const firstOfKind = !seenK.has(s.kind);
+    if (s.kind !== 'rest' && firstOfKind) push('First ' + (s.kind === 'gym' ? 'strength' : kindName(s.kind).toLowerCase()) + ' session' + (s.style ? ': ' + s.style : ''), 'first');
+    else if (s.style && !seenSt.has(s.kind + '|' + s.style)) push('New style: ' + s.style + ' (' + kindName(s.kind) + ')', 'first');
+    seenK.add(s.kind); if (s.style) seenSt.add(s.kind + '|' + s.style);
+    (s.entries || []).forEach((e) => {
+      const ex = S.exercises[e.ex]; if (!ex) return;
+      const ws = (e.sets || []).map((x) => x.w).filter((x) => x != null);
+      if (!seenEx.has(e.ex)) { if (!firstOfKind) push('First time: ' + ex.name, 'first'); seenEx.add(e.ex); }
+      if (ws.length && ['w', 'd', 'as'].includes(ex.measure)) {
+        const v = ex.measure === 'as' ? Math.min(...ws) : Math.max(...ws);
+        if (best[e.ex] != null && (ex.measure === 'as' ? v < best[e.ex] : v > best[e.ex])) push((ex.measure === 'as' ? 'Less help: ' : 'New best: ') + ex.name + ' ' + v + ' lb', 'best');
+        if (best[e.ex] == null || (ex.measure === 'as' ? v < best[e.ex] : v > best[e.ex])) best[e.ex] = v;
+      }
+    });
+  });
+  Object.entries(S.skills).forEach(([id, k]) => (k.history || []).forEach((h) => {
+    if (!h.passed || !h.date) return;
+    const st = k.steps[h.step];
+    out.push({ date: h.date, text: h.step + 1 >= k.steps.length ? 'Completed ' + k.name : k.name + ': passed step ' + (h.step + 1) + (st ? ' (' + st.n + ')' : ''), kind: 'skill', a: `data-a="openSkill" data-id="${esc(id)}"`, key: id + '|' + h.date + '|' + h.step });
+  }));
+  return out.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+}
+function highlights(r) {
+  const ss = sessList().filter((s) => s.date && inRange(s, r)); const st = rangeStart(r) || '0000';
+  const out = [];
+  const wks = weeksInRange(r); const up = wks.filter(showedUp).length;
+  if (wks.length) out.push([up === wks.length ? 'You showed up every week' : 'You showed up ' + up + ' of ' + wks.length + ' weeks', 'Any logged movement or planned rest counts.']);
+  const ms = milestones().filter((m) => m.date >= st);
+  const news = ms.filter((m) => m.kind === 'first').map((m) => m.text.replace(/^(First time: |New style: |First )/, '').replace(/ session(: .*)?$/, (x, y) => (y ? y.slice(2) : '')));
+  if (news.length) out.push(['You tried ' + news.length + ' new ' + (news.length === 1 ? 'thing' : 'things'), uniq(news).slice(0, 4).join(', ') + (news.length > 4 ? ' and more' : '') + '.']);
+  const by = {}; ss.filter((s) => s.mood != null).forEach((s) => { const k = sessionTitle(s) === kindName(s.kind) ? kindName(s.kind) : kindName(s.kind); by[k] = by[k] || [0, 0]; by[k][0]++; if (s.mood === 3) by[k][1]++; });
+  const topMood = Object.entries(by).filter(([, v]) => v[0] >= 2).sort((a, b) => b[1][1] / b[1][0] - a[1][1] / a[1][0])[0];
+  out.push(topMood ? ['You feel best after ' + topMood[0].toLowerCase(), 'Great ' + topMood[1][1] + ' of ' + topMood[1][0] + ' times.'] : ['What lifts you up?', 'Rate how you feel after sessions and this will tell you.']);
+  const passed = ms.filter((m) => m.kind === 'skill').length, bests = ms.filter((m) => m.kind === 'best').length;
+  if (passed || bests) out.push(['Progress you made', [passed ? passed + ' skill ' + (passed === 1 ? 'step' : 'steps') + ' passed' : '', bests ? bests + ' new ' + (bests === 1 ? 'best' : 'bests') + ' in the gym' : ''].filter(Boolean).join(' and ') + '.']);
+  const ways = uniq(ss.filter((s) => s.kind !== 'rest').map((s) => s.style || kindName(s.kind)));
+  if (ways.length > 1) out.push(['You moved in ' + ways.length + ' different ways', ways.slice(0, 5).join(', ') + (ways.length > 5 ? ' and more' : '') + '.']);
+  const rest = ss.filter((s) => s.kind === 'rest').length;
+  if (rest) out.push(['You took ' + rest + ' planned rest ' + (rest === 1 ? 'day' : 'days'), 'Recovery is where the adaptation happens.']);
+  return out;
+}
+function milestoneList(items) {
+  return `<div class="list">${items.map((m) => `<button type="button" class="item" ${m.a}><span><b>${esc(m.text)}</b><small>${esc(fmt(m.date, { weekday: 'short', month: 'short', day: 'numeric' }))}</small></span><span class="tag${m.kind === 'skill' || m.kind === 'best' ? ' acc' : ''}">${m.kind === 'skill' ? 'Skill' : m.kind === 'best' ? 'Best' : 'New'}</span></button>`).join('')}</div>`;
+}
 function skillsFor(kind, style, entries) {
   const list = skillList();
   if (kind === 'gym') { const ids = (entries || []).map((e) => e.ex); return list.filter((k) => (k.linked || []).some((x) => ids.includes(x))); }
@@ -220,7 +292,19 @@ function sports() { return uniq(['Calisthenics', 'Mobility', 'Yoga'].concat(type
 /* ---------------- drafts ---------------- */
 function newDraft(kind) { return { kind: kind || 'gym', date: today(), minutes: '', entries: [], mob: {}, style: null, newStyle: '', setting: null, newSetting: '', fields: {}, effort: null, mood: null, note: '', skillLogs: {}, template: null }; }
 function draft() { if (!S.draft) S.draft = newDraft('gym'); return S.draft; }
+const draftHasContent = (d) => !!(d && ((d.entries || []).length || Object.keys(d.mob || {}).length || d.style || d.minutes || d.note || Object.keys(d.fields || {}).length));
+function draftFromSession(id) {
+  const s = clone(S.sessions[id]);
+  return Object.assign(newDraft(s.kind), {
+    kind: s.kind, date: s.date || '', minutes: s.minutes == null ? '' : s.minutes, effort: s.effort == null ? null : s.effort, mood: s.mood == null ? null : s.mood, note: s.note || '',
+    entries: (s.entries || []).map((e) => ({ ex: e.ex, note: e.note || '', sets: (e.sets || []).map((x) => ({ w: x.w == null ? null : x.w, r: x.r == null ? null : x.r })) })),
+    mob: s.mob || {}, style: s.style || null, setting: s.setting || null, fields: s.fields || {}, template: s.template || null,
+    editing: id, block: s.block || null, week: s.week || null
+  });
+}
+function endEdit() { S.draft = S.parked || null; delete S.parked; }
 function startLog(kind, template) {
+  if (S.draft && S.draft.editing) endEdit();
   let d = S.draft || newDraft(kind || 'gym');
   if (kind && d.kind !== kind) d = Object.assign(newDraft(kind), { date: d.date, entries: d.entries, note: d.note, minutes: d.minutes });
   if (template && S.templates[template] && !d.entries.length) {
@@ -273,13 +357,15 @@ function vHome() {
   const greet = hr < 12 ? 'Good morning' : hr < 18 ? 'Good afternoon' : 'Good evening';
   const quick = (S.settings.quick || []).filter((k) => CORE_KINDS[k] || (S.types[k] && !S.types[k].hidden));
   const next = upNext(sum0);
-  const weeks = Array.from({ length: 8 }, (_, i) => addDays(wk, (i - 7) * 7)).map((w, i) => ({ l: fmt(w, { month: 'numeric', day: 'numeric' }), hit: weekSummary(w).strength >= tg.strength, cur: i === 7 }));
+  const weeks = Array.from({ length: 8 }, (_, i) => addDays(wk, (i - 7) * 7)).map((w, i) => ({ l: fmt(w, { month: 'numeric', day: 'numeric' }), hit: showedUp(w), cur: i === 7 }));
+  const quiet = !!S.settings.quiet; const ms = milestones().slice(0, 3);
+  const word = (v, t, hi, mid, lo) => (v >= t ? hi : v > 0 ? mid : lo);
   const hits = weeks.filter((w) => w.hit).length;
   const pins = Object.entries(S.insights).filter(([, x]) => x.pinned);
   const recent = dated().reverse().slice(0, 5);
   return `
   <div class="stack" style="gap:4px"><span class="muted">${esc(fmt(t, { weekday: 'long', month: 'short', day: 'numeric' }))} · ${esc(b.name)}, week ${Math.min(wkn, b.weeks)} of ${b.weeks}</span>
-    <div class="between"><h1>${greet}</h1><button type="button" class="btn ghost" data-a="nav" data-v="settings">Settings</button></div></div>
+    <div class="between"><h1>${greet}</h1><span class="row" style="gap:0"><button type="button" class="btn ghost" data-a="quiet" aria-pressed="${quiet}">${quiet ? 'Show numbers' : 'Quiet'}</button><button type="button" class="btn ghost" data-a="nav" data-v="settings">Settings</button></span></div></div>
 
   <section class="dark">
     <div class="between" style="align-items:center"><h2 style="font-size:18px">Log a session</h2><button type="button" class="iconbtn acc" data-a="log" aria-label="Log a session">+</button></div>
@@ -294,20 +380,25 @@ function vHome() {
   </section>
 
   <section class="stack">
-    <div class="between"><h2>This week</h2><span class="muted">${sum0.strength >= tg.strength ? 'Minimum week: done' : 'Minimum week: ' + sum0.strength + ' of ' + tg.strength + ' strength'}</span></div>
+    <div class="between"><h2>This week</h2><span class="muted">${sum0.strength >= tg.strength ? 'Minimum week: done' : quiet ? 'Minimum week: under way' : 'Minimum week: ' + sum0.strength + ' of ' + tg.strength + ' strength'}</span></div>
     <div class="g2">
-      ${tile('Strength', sum0.strength + '/' + tg.strength, 'sessions', sum0.strength / tg.strength, sum0.pats.length + ' of 6 patterns hit', 'data-a="history" data-k="gym"')}
-      ${tile('Mobility', sum0.mobDays + '/' + tg.mobility, 'days', sum0.mobDays / tg.mobility, 'Balance ' + sum0.balDays + (sum0.balDays === 1 ? ' day' : ' days'), 'data-a="history" data-k="mobility"')}
-      ${tile('Skills', sum0.practices, 'practices', Math.min(1, sum0.practices / 5), skillList().filter((k) => k.active).length + ' skills in focus', 'data-a="skillsLib"')}
-      ${tile('Activity', sum0.actMin + '/' + tg.activity, 'min', sum0.actMin / tg.activity, [sum0.walkMin ? 'Walking ' + sum0.walkMin + ' min' : ''].concat(sum0.acts.filter((x) => x !== kindName('hike'))).filter(Boolean).join(' · ') || 'Walks, dance and swims all count', 'data-a="history" data-k="activities"')}
+      ${tile({ name: 'Strength', val: sum0.strength + '/' + tg.strength, unit: 'sessions', frac: sum0.strength / tg.strength, sub: sum0.pats.length + ' of 6 patterns hit', attrs: 'data-a="history" data-k="gym"', word: word(sum0.strength, tg.strength, 'Done for the week', 'Under way', 'Not yet'), qsub: sum0.pats.length === 6 ? 'All six patterns covered' : 'Tap to see your sessions' })}
+      ${tile({ name: 'Mobility', val: sum0.mobDays + '/' + tg.mobility, unit: 'days', frac: sum0.mobDays / tg.mobility, sub: 'Balance ' + sum0.balDays + (sum0.balDays === 1 ? ' day' : ' days'), attrs: 'data-a="history" data-k="mobility"', word: word(sum0.mobDays, tg.mobility, 'Moving often', 'Some days', 'Not yet'), qsub: 'Hips, spine, shoulders, balance' })}
+      ${tile({ name: 'Skills', val: sum0.practices, unit: 'practices', frac: Math.min(1, sum0.practices / 5), sub: skillList().filter((k) => k.active).length + ' skills in focus', attrs: 'data-a="skillsLib"', word: sum0.practices ? 'Practicing' : 'Not yet', qsub: skillList().filter((k) => k.active).slice(0, 2).map((k) => k.name).join(', ') || 'Pick skills in the Library' })}
+      ${tile({ name: 'Activity', val: sum0.actMin + '/' + tg.activity, unit: 'min', frac: sum0.actMin / tg.activity, sub: [sum0.walkMin ? 'Walking ' + sum0.walkMin + ' min' : ''].concat(sum0.acts.filter((x) => x !== kindName('hike'))).filter(Boolean).join(' · ') || 'Walks, dance and swims all count', attrs: 'data-a="history" data-k="activities"', word: word(sum0.actMin, tg.activity, 'Plenty', 'Some', 'Not yet'), qsub: sum0.acts.join(', ') || 'Walks, dance and swims all count' })}
     </div>
-    <p class="muted">Activity counts every minute of walking, dancing, swimming and more. Experts suggest 150 to 300 minutes of moderate activity a week.</p>
+    ${quiet ? '' : '<p class="muted">Activity counts every minute of walking, dancing, swimming and more. Experts suggest 150 to 300 minutes of moderate activity a week.</p>'}
+  </section>
+
+  <section class="stack" style="gap:0">
+    <div class="between" style="margin-bottom:4px"><h2>Milestones</h2><button type="button" class="btn ghost" data-a="history" data-k="milestones">See all</button></div>
+    ${ms.length ? milestoneList(ms) : '<p class="muted">First times, new styles, skill steps and new bests show up here.</p>'}
   </section>
 
   <section class="stack" style="gap:8px">
-    <div class="between"><h2>Consistency</h2><span class="muted">${hits} of 8 weeks</span></div>
-    <div class="weeks">${weeks.map((w) => `<div><div style="background:${w.cur && !w.hit ? '#fff' : w.hit ? (w.cur ? 'var(--acc)' : 'var(--ink)') : '#fff'}"></div>${esc(w.l)}</div>`).join('')}</div>
-    <p class="muted">Filled weeks hit your minimum of ${tg.strength} strength sessions.</p>
+    <div class="between"><h2>Weeks you showed up</h2>${quiet ? '' : `<span class="muted">${hits} of 8</span>`}</div>
+    <div class="weeks">${weeks.map((w) => `<div><div style="background:${w.hit ? (w.cur ? 'var(--acc)' : 'var(--ink)') : '#fff'}${w.cur && !w.hit ? ';border-style:dashed' : ''}"></div>${esc(w.l)}</div>`).join('')}</div>
+    <p class="muted">Any logged movement or planned rest counts. Easy weeks are part of it too.</p>
   </section>
 
   <section class="stack">
@@ -320,8 +411,9 @@ function vHome() {
     ${recent.length ? `<div class="list">${recent.map((s) => `<button type="button" class="item" data-a="openSession" data-id="${esc(s.id)}"><span><b>${esc(sessionTitle(s))}</b><small>${esc(fmt(s.date, { weekday: 'short', month: 'short', day: 'numeric' }))} · ${esc(sessionSub(s))}</small></span><span class="tag${countsFor(s)[0] ? ' acc' : ''}">${esc(countsFor(s)[0] || kindName(s.kind))}</span></button>`).join('')}</div>` : '<p class="muted">Nothing logged yet. Tap + to log your first session.</p>'}
   </section>`;
 }
-function tile(name, val, unit, frac, sub, attrs) {
-  return `<button type="button" class="soft tilebtn" ${attrs || ''} style="gap:6px"><span style="font-size:13px;font-weight:700">${esc(name)}</span><span class="num">${esc(val)} <span style="font:600 12px Inter,sans-serif;color:var(--sub)">${esc(unit)}</span></span><div class="barwrap"><i style="width:${pct(Math.min(1, frac || 0), 1)}"></i></div><span class="muted" style="font-size:12px">${esc(sub)}</span></button>`;
+function tile(o) {
+  if (S.settings.quiet) return `<button type="button" class="soft tilebtn" ${o.attrs || ''} style="gap:6px"><span style="font-size:13px;font-weight:700">${esc(o.name)}</span><span class="num" style="font-size:24px">${esc(o.word)}</span><span class="muted" style="font-size:12px">${esc(o.qsub)}</span></button>`;
+  return `<button type="button" class="soft tilebtn" ${o.attrs || ''} style="gap:6px"><span style="font-size:13px;font-weight:700">${esc(o.name)}</span><span class="num">${esc(o.val)} <span style="font:600 12px Inter,sans-serif;color:var(--sub)">${esc(o.unit)}</span></span><div class="barwrap"><i style="width:${pct(Math.min(1, o.frac || 0), 1)}"></i></div><span class="muted" style="font-size:12px">${esc(o.sub)}</span></button>`;
 }
 function upNext(w) {
   const tg = S.settings.targets; const t = today();
@@ -341,6 +433,7 @@ function sessionTitle(s) {
   if (s.kind === 'gym') return S.templates[s.template] ? S.templates[s.template].name : 'Strength session';
   if (s.kind === 'mobility') return 'Mobility routine';
   if (s.kind === 'calisthenics') return 'Calisthenics';
+  if (s.kind === 'rest') return 'Rest day';
   return s.style || kindName(s.kind);
 }
 function sessionSub(s) {
@@ -356,7 +449,7 @@ function sessionSub(s) {
 /* ================= LOG ================= */
 function vLog() {
   const d = draft(); const k = d.kind;
-  const kinds = ['gym', 'calisthenics', 'mobility'].concat(typeList().map((t) => t.id));
+  const kinds = ['gym', 'calisthenics', 'mobility', 'rest'].concat(typeList().map((t) => t.id));
   const skills = skillsFor(k, d.style, d.entries);
   const counts = k === 'gym' ? countsFor({ kind: 'gym', entries: d.entries }) : CORE_COUNTS[k] ? CORE_COUNTS[k][0] : (S.types[k] ? S.types[k].counts : []);
   const note = CORE_COUNTS[k] ? CORE_COUNTS[k][1] : (S.types[k] && S.types[k].note) || '';
@@ -364,26 +457,28 @@ function vLog() {
   if (k === 'gym') body = logGym(d);
   else if (k === 'mobility') body = logMobility(d);
   else if (k === 'calisthenics') body = `<p class="muted">Body-weight skill work at home or at the park. Log each skill below.</p>`;
+  else if (k === 'rest') body = `<section class="soft"><b>Planned rest counts as showing up.</b><span class="muted" style="color:#3a3a3a">Note how you feel or how you recovered: sleep, an easy walk, stretching, a sauna.</span></section>`;
   else body = logActivity(d, S.types[k]);
+  const ed = !!d.editing;
   return `
-  <div class="between" style="align-items:flex-end"><div class="stack" style="gap:4px"><label class="f" style="max-width:180px">Date<input id="d-date" type="date" value="${esc(d.date)}" data-d="date"></label><h1>Session</h1></div>
-    <button type="button" class="btn" data-a="saveSession">Save</button></div>
+  <div class="between" style="align-items:flex-end"><div class="stack" style="gap:4px"><label class="f" style="max-width:200px">Date${ed && d.block && !d.date ? ' (optional, was ' + esc(d.block) + ' week ' + esc(d.week) + ')' : ''}<input id="d-date" type="date" value="${esc(d.date)}" data-d="date"></label><h1>${ed ? 'Edit session' : 'Session'}</h1></div>
+    <button type="button" class="btn" data-a="saveSession">${ed ? 'Save changes' : 'Save'}</button></div>
   <section class="stack" style="gap:8px"><span class="label">What are you logging?</span>
     <div class="row">${kinds.map((x) => chip(kindName(x), x === k, `data-a="kind" data-k="${esc(x)}"`)).join('')}${chip('+ New type', false, 'data-a="newType"', true)}</div></section>
   ${body}
-  <section class="stack">
+  <section class="stack${k === 'rest' ? ' hide' : ''}">
     <div class="between"><span class="label">${k === 'gym' ? 'Skills this session trains' : 'Skills to practice'}</span><button type="button" class="btn ghost sm" data-a="newSkill">+ Add skill</button></div>
-    ${skills.length ? skills.map((s) => skillLogRow(s, d)).join('') : `<div class="soft" style="border:1px dashed #8a8a8a;background:#fff"><span class="muted">No skills tagged to this yet. Add one to build a pathway for it.</span></div>`}
+    ${ed ? '<p class="muted">Skill practice from this session stays as it was logged. Change it on the skill\'s own page.</p>' : skills.length ? skills.map((s) => skillLogRow(s, d)).join('') : `<div class="soft" style="border:1px dashed #8a8a8a;background:#fff"><span class="muted">No skills tagged to this yet. Add one to build a pathway for it.</span></div>`}
   </section>
   <section class="g2"><label class="f">Minutes<input id="d-min" type="number" inputmode="numeric" value="${esc(d.minutes)}" data-d="minutes" placeholder="Optional"></label>
     <label class="f">Note<input id="d-note" type="text" value="${esc(d.note)}" data-d="note" placeholder="Optional"></label></section>
-  <section class="stack" style="gap:8px"><span class="label">How hard was it?</span>
-    <div class="g3">${EFFORT.map((x, i) => `<button type="button" class="btn line${d.effort === i ? '' : ''}" style="${d.effort === i ? 'background:var(--ink);color:#fff' : ''}" data-a="effort" data-i="${i}">${x}</button>`).join('')}</div>
-    <span class="label">How do you feel after?</span>
+  <section class="stack" style="gap:8px"><span class="label${k === 'rest' ? ' hide' : ''}">How hard was it?</span>
+    <div class="g3${k === 'rest' ? ' hide' : ''}">${EFFORT.map((x, i) => `<button type="button" class="btn line${d.effort === i ? '' : ''}" style="${d.effort === i ? 'background:var(--ink);color:#fff' : ''}" data-a="effort" data-i="${i}">${x}</button>`).join('')}</div>
+    <span class="label">${k === 'rest' ? 'How do you feel?' : 'How do you feel after?'}</span>
     <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px">${MOOD.map((x, i) => `<button type="button" class="btn line" style="padding:0 4px;font-size:13px;${d.mood === i ? 'background:var(--acc)' : ''}" data-a="mood" data-i="${i}">${x}</button>`).join('')}</div></section>
   <section class="soft"><span class="label">Counts toward</span><div class="row">${counts.map((c) => `<span class="tag acc">${esc(c)}</span>`).join('') || '<span class="muted">Choose in the activity type</span>'}</div>${note ? `<span class="muted" style="color:#3a3a3a">${esc(note)}</span>` : ''}</section>
-  <button type="button" class="btn wide" data-a="saveSession">Save session</button>
-  <button type="button" class="btn ghost" data-a="discardDraft">${ui.armed === 'discard' ? 'Tap again to discard this session' : 'Discard'}</button>`;
+  <button type="button" class="btn wide" data-a="saveSession">${ed ? 'Save changes' : 'Save session'}</button>
+  <button type="button" class="btn ghost" data-a="discardDraft">${ed ? 'Cancel editing' : ui.armed === 'discard' ? 'Tap again to discard this session' : 'Discard'}</button>`;
 }
 function logGym(d) {
   const hit = uniq(d.entries.filter((e) => e.sets.some((x) => x.r != null || x.w != null)).map((e) => S.exercises[e.ex] && S.exercises[e.ex].pattern));
@@ -445,14 +540,14 @@ function logMobility(d) {
 }
 function logActivity(d, t) {
   if (!t) return '';
-  const styles = t.styles || [];
+  const styles = uniq((t.styles || []).concat(d.style && d.style !== '__new' ? [d.style] : []));
   const fields = (t.fields || []).map((f) => fieldInput(f, d.fields[f.id])).join('');
   return `<section class="card" style="gap:14px">
     <div class="stack" style="gap:8px"><span class="label">${esc(t.styleLabel || 'Style')}</span>
       <div class="row">${styles.map((s) => chip(s, d.style === s, `data-a="style" data-v="${esc(s)}"`)).join('')}${chip('+ New style', d.style === '__new', 'data-a="style" data-v="__new"', true)}</div>
       ${d.style === '__new' ? `<label class="f">Name your new style<input id="d-newstyle" value="${esc(d.newStyle)}" data-d="newStyle" placeholder="It will be saved to your list"></label>` : ''}</div>
     ${fields ? `<div class="g2">${fields}</div>` : ''}
-    ${(t.settings || []).length || t.settingLabel ? `<div class="stack" style="gap:8px"><span class="label">${esc(t.settingLabel || 'Setting')}</span><div class="row">${(t.settings || []).map((s) => chip(s, d.setting === s, `data-a="setting" data-v="${esc(s)}"`)).join('')}${chip('+ New', d.setting === '__new', 'data-a="setting" data-v="__new"', true)}</div>
+    ${(t.settings || []).length || t.settingLabel ? `<div class="stack" style="gap:8px"><span class="label">${esc(t.settingLabel || 'Setting')}</span><div class="row">${uniq((t.settings || []).concat(d.setting && d.setting !== '__new' ? [d.setting] : [])).map((s) => chip(s, d.setting === s, `data-a="setting" data-v="${esc(s)}"`)).join('')}${chip('+ New', d.setting === '__new', 'data-a="setting" data-v="__new"', true)}</div>
       ${d.setting === '__new' ? `<label class="f">Name it<input id="d-newsetting" value="${esc(d.newSetting)}" data-d="newSetting"></label>` : ''}</div>` : ''}
   </section>`;
 }
@@ -476,15 +571,21 @@ function skillLogRow(s, d) {
 /* ================= HISTORY ================= */
 function vHistory() {
   const f = ui.hFilter;
-  const filters = [['all', 'Everything'], ['gym', 'Strength'], ['mobility', 'Mobility'], ['skills', 'Skills'], ['activities', 'Activity'], ['calisthenics', 'Calisthenics']].concat(typeList().map((t) => [t.id, t.name]));
+  const filters = [['all', 'Everything'], ['gym', 'Strength'], ['mobility', 'Mobility'], ['skills', 'Skills'], ['activities', 'Activity'], ['calisthenics', 'Calisthenics'], ['milestones', 'Milestones'], ['rest', 'Rest days']].concat(typeList().map((t) => [t.id, t.name]));
   const match = (s) => f === 'all' || (f === 'gym' && s.kind === 'gym') || (f === 'mobility' && (s.kind === 'mobility' || countsFor(s).includes('Mobility'))) ||
     (f === 'activities' && isActivity(s.kind)) || s.kind === f;
+  if (f === 'milestones') {
+    const ms = milestones(); const months = uniq(ms.map((m) => m.date.slice(0, 7)));
+    return `${backBtn('Back')}<div class="stack" style="gap:4px"><h1>History</h1><span class="muted">${ms.length} milestones</span></div>
+    <div class="row">${filters.map(([k, l]) => chip(l, f === k, `data-a="hFilter" data-k="${esc(k)}"`)).join('')}</div>
+    <div class="stack" style="gap:0">${months.map((m) => `<div class="grouphead"><h3>${esc(pd(m + '-01').toLocaleDateString(undefined, { month: 'long', year: 'numeric' }))}</h3></div>` + milestoneList(ms.filter((x) => x.date.startsWith(m)))).join('') || '<p class="muted" style="padding-top:12px">Your milestones will collect here.</p>'}</div>`;
+  }
   let rows = [];
   if (f !== 'skills') rows = sessList().filter(match).map((s) => ({ date: s.date, block: s.block, week: s.week, ts: s.ts || 0, html: `<button type="button" class="item" data-a="openSession" data-id="${esc(s.id)}"><span><b>${esc(sessionTitle(s))}</b><small>${s.date ? esc(fmt(s.date, { weekday: 'short', month: 'short', day: 'numeric' })) + ' · ' : ''}${esc(sessionSub(s))}</small></span><span class="tag${countsFor(s)[0] ? ' acc' : ''}">${esc(countsFor(s)[0] || kindName(s.kind))}</span></button>`, min: Number(s.minutes) || 0 }));
   if (f === 'skills' || f === 'all') {
     skillList().forEach((k) => (k.history || []).forEach((h, i) => {
       if (f === 'all' && h.source !== 'practice') return; // practice inside a session already shows with that session
-      rows.push({ date: h.date, ts: i, min: 0, html: `<button type="button" class="item" data-a="openSkill" data-id="${esc(k.id)}"><span><b>${esc(k.name)}${h.source && h.source !== 'practice' ? ' · ' + esc(h.source) : ''}</b><small>${esc(fmt(h.date, { weekday: 'short', month: 'short', day: 'numeric' }))} · Step ${h.step + 1}${h.text ? ': ' + esc(h.text) : ''}</small></span><span class="tag${h.passed ? ' acc' : ''}">${h.passed ? 'Passed' : 'Skill'}</span></button>` });
+      rows.push({ date: h.date, ts: i, min: 0, html: `<button type="button" class="item" data-a="openSkill" data-id="${esc(k.id)}"><span><b>${esc(k.name)} · Step ${h.step + 1}</b><small>${esc(fmt(h.date, { weekday: 'short', month: 'short', day: 'numeric' }))} · ${esc(practiceLabel(h))}${h.text ? ': ' + esc(h.text) : ''}</small></span><span class="tag${h.passed ? ' acc' : ''}">${h.passed ? 'Passed' : 'Skill'}</span></button>` });
     }));
   }
   const datedRows = rows.filter((r) => r.date).sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : b.ts - a.ts));
@@ -505,14 +606,23 @@ function vHistory() {
 function vSession() {
   const s = S.sessions[ui.sessionId]; if (!s) return '<p class="muted">Session not found.</p>' + backBtn();
   const t = S.types[s.kind];
-  return `${backBtn('Back', 'backSession')}
+  return `<div class="between" style="align-items:center">${backBtn('Back', 'backSession')}<button type="button" class="btn line sm" data-a="editSession" data-id="${esc(ui.sessionId)}">Edit</button></div>
   <div class="stack" style="gap:4px"><span class="muted">${s.date ? esc(fmt(s.date, { weekday: 'long', month: 'long', day: 'numeric' })) : esc((s.block || '') + ', week ' + s.week)}</span><h1>${esc(sessionTitle(s))}</h1></div>
   ${(s.entries || []).length ? `<section class="list">${s.entries.map((e) => `<div class="item"><span><b>${esc(S.exercises[e.ex] ? S.exercises[e.ex].name : e.ex)}</b><small>${esc(fmtSets(S.exercises[e.ex], e.sets))}${e.note ? ' · ' + esc(e.note) : ''}</small></span></div>`).join('')}</section>` : ''}
   ${s.kind === 'mobility' ? `<p class="muted">${Object.keys(s.mob || {}).map((id) => S.exercises[id] ? S.exercises[id].name : id).map(esc).join(', ')}</p>` : ''}
   ${t ? `<section class="soft">${s.setting ? `<span><b>${esc(t.settingLabel || 'Setting')}:</b> ${esc(s.setting)}</span>` : ''}${(t.fields || []).filter((f) => s.fields && s.fields[f.id] != null && s.fields[f.id] !== '').map((f) => `<span><b>${esc(f.label)}:</b> ${esc(s.fields[f.id])}${f.unit ? ' ' + esc(f.unit) : ''}</span>`).join('')}</section>` : ''}
+  ${sessionPractice(ui.sessionId, s)}
   <section class="soft">${s.minutes ? `<span><b>Minutes:</b> ${esc(s.minutes)}</span>` : ''}${s.effort != null ? `<span><b>Effort:</b> ${EFFORT[s.effort]}</span>` : ''}${s.mood != null ? `<span><b>Felt after:</b> ${MOOD[s.mood]}</span>` : ''}${s.note ? `<span>${esc(s.note)}</span>` : ''}
     <div class="row">${countsFor(s).map((c) => `<span class="tag acc">${esc(c)}</span>`).join('')}</div></section>
   <button type="button" class="btn ghost danger" data-a="deleteSession" data-id="${esc(ui.sessionId)}">${ui.armed === 'del' + ui.sessionId ? 'Tap again to delete this session' : 'Delete session'}</button>`;
+}
+
+function sessionPractice(id, s) {
+  const rows = [];
+  Object.entries(S.skills).forEach(([kid, k]) => (k.history || []).forEach((h) => { if (h.sessionId === id) rows.push({ kid, k, h }); }));
+  if (!rows.length) (s.skillLogs || []).forEach((l) => { const k = S.skills[l.skill]; if (k) rows.push({ kid: l.skill, k, h: l }); });
+  if (!rows.length) return '';
+  return `<section class="stack" style="gap:0"><span class="label">Skill practice in this session</span><div class="list">${rows.map((r) => `<button type="button" class="item" data-a="openSkill" data-id="${esc(r.kid)}"><span><b>${esc(r.k.name)} · Step ${(r.h.step || 0) + 1}${r.h.passed ? ' · passed' : ''}</b><small>${r.h.auto ? 'Counted from linked exercises' : 'Logged in this session'}${r.h.text ? ': ' + esc(r.h.text) : ''}</small></span><span class="tag">${esc(r.k.sport)}</span></button>`).join('')}</div></section>`;
 }
 
 /* ================= LIBRARY ================= */
@@ -530,7 +640,15 @@ function vLibrary() {
   } else if (ui.libTab === 'skills') {
     const list = skillList().filter((k) => !q || (k.name + ' ' + k.sport).toLowerCase().includes(q));
     const sp = uniq(list.map((k) => k.sport));
-    body = sp.map((s) => `<div class="grouphead"><h3>${esc(s)}</h3><span class="muted">${list.filter((k) => k.sport === s).length} skills</span></div>` + list.filter((k) => k.sport === s).map((k) => `<button type="button" class="item" data-a="openSkill" data-id="${esc(k.id)}"><span><b>${esc(k.name)}</b><small>${k.step >= k.steps.length ? 'Complete' : 'Step ' + (k.step + 1) + ' of ' + k.steps.length + ': ' + esc(k.steps[k.step].n)}</small><span class="barwrap acc" style="display:block;margin-top:6px;max-width:220px"><i style="width:${pct(k.step, k.steps.length)}"></i></span></span>${k.active ? '<span class="tag ink">In focus</span>' : ''}</button>`).join('')).join('') + `<button type="button" class="btn dash" style="margin-top:12px" data-a="newSkill">+ New skill</button>`;
+    const ro = ui.skillReorder && !q;
+    const info = (k) => `<span><b>${esc(k.name)}</b><small>${k.step >= k.steps.length ? 'Complete' : 'Step ' + (k.step + 1) + ' of ' + k.steps.length + ': ' + esc(k.steps[k.step].n)}</small><span class="barwrap acc" style="display:block;margin-top:6px;max-width:220px"><i style="width:${pct(k.step, k.steps.length)}"></i></span></span>`;
+    const arch = Object.entries(S.skills).filter(([, k]) => k.archived);
+    body = `<div class="between" style="padding-top:10px"><span class="muted">${ro ? 'Move skills up or down within each sport.' : 'Tap a skill to practice, edit or delete it.'}</span><button type="button" class="btn ${ro ? '' : 'line '}sm" data-a="skillReorder">${ro ? 'Done' : 'Reorder'}</button></div>` +
+      sp.map((s) => { const g = list.filter((k) => k.sport === s); return `<div class="grouphead"><h3>${esc(s)}</h3><span class="muted">${g.length} skills</span></div>` + g.map((k, i) => ro
+        ? `<div class="item">${info(k)}<span class="row"><button type="button" class="btn line sm" data-a="skillMove" data-id="${esc(k.id)}" data-dir="-1" ${i === 0 ? 'disabled style="opacity:.35"' : ''} aria-label="Move ${esc(k.name)} up">Up</button><button type="button" class="btn line sm" data-a="skillMove" data-id="${esc(k.id)}" data-dir="1" ${i === g.length - 1 ? 'disabled style="opacity:.35"' : ''} aria-label="Move ${esc(k.name)} down">Down</button></span></div>`
+        : `<button type="button" class="item" data-a="openSkill" data-id="${esc(k.id)}">${info(k)}${k.active ? '<span class="tag ink">In focus</span>' : ''}</button>`).join(''); }).join('') +
+      (ro ? '' : `<button type="button" class="btn dash" style="margin-top:12px" data-a="newSkill">+ New skill</button>`) +
+      (arch.length && !ro ? `<details style="margin-top:14px"><summary>Archived skills (${arch.length})</summary><div class="list">${arch.map(([id, k]) => `<div class="item"><span><b>${esc(k.name)}</b><small>${esc(k.sport)} · ${(k.history || []).length} practices kept</small></span><span class="row"><button type="button" class="btn line sm" data-a="restoreSkill" data-id="${esc(id)}">Restore</button></span></div>`).join('')}</div></details>` : '');
   } else {
     body = `<div class="list">${typeList().map((t) => `<button type="button" class="item" data-a="editType" data-id="${esc(t.id)}"><span><b>${esc(t.name)}</b><small>${esc((t.styles || []).slice(0, 4).join(', '))}${(t.styles || []).length > 4 ? '…' : ''} · ${esc((t.fields || []).map((f) => f.label).join(', '))}</small></span><span class="row">${(t.counts || []).slice(0, 2).map((c) => `<span class="tag acc">${esc(c)}</span>`).join('')}</span></button>`).join('')}</div>
       <button type="button" class="btn dash" style="margin-top:12px" data-a="newType">+ New activity type</button>`;
@@ -582,16 +700,24 @@ function vSkill() {
   const k = isNew ? curSkill() : S.skills[ui.skillId];
   if (!k) return '<p class="muted">Skill not found.</p>';
   const cur = k.steps[k.step];
-  const hist = (k.history || []).slice(-6).reverse();
+  const hist = (k.history || []).map((h, i) => Object.assign({ i }, h)).sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : b.i - a.i));
+  const showAll = ui.histAll; const shown = showAll ? hist : hist.slice(0, 8);
   const edit = ui.skillEdit || isNew;
   return `${backBtn('Back', 'backSkill')}
   <div class="stack" style="gap:6px"><div class="row"><span class="tag ink">${esc(k.sport || 'No sport')}</span>${k.steps.length ? `<span class="muted">Step ${Math.min(k.step + 1, k.steps.length)} of ${k.steps.length}${k.time ? ' · usually ' + esc(k.time) : ''}</span>` : ''}</div>
     <h1>${isNew ? 'New skill' : esc(k.name)}</h1>${k.steps.length ? `<div class="barwrap acc"><i style="width:${pct(k.step, k.steps.length)}"></i></div>` : ''}</div>
   ${!isNew && cur ? `<section class="card"><div class="stack" style="gap:2px"><span class="label">Now working on</span><h2 style="font:800 28px/1.05 'Barlow Condensed',sans-serif">${esc(cur.n)}</h2><span>Goal to move on: <b>${esc(cur.goal)}</b></span>${cur.cue ? `<span class="muted">${esc(cur.cue)}</span>` : ''}</div>
     <label class="f">What you did<input id="skp-text" placeholder="e.g. 3, 3, 2 at 4 s down" data-f></label>
-    <div class="g2"><button type="button" class="btn" data-a="skillPractice">Save practice</button><button type="button" class="btn line" data-a="skillNext">Passed, next step</button></div></section>` : ''}
-  ${!isNew && !cur && k.steps.length ? '<section class="soft"><b>Skill complete.</b><span class="muted">Add a new step below to keep progressing.</span></section>' : ''}
-  ${hist.length ? `<section class="stack" style="gap:0"><span class="label">Recent practice</span><div class="list">${hist.map((h) => `<div class="item"><span><b>${esc(fmt(h.date, { weekday: 'short', month: 'short', day: 'numeric' }))}${h.source ? ' · ' + esc(h.source) : ''}</b><small>${h.passed ? 'Passed step ' + (h.step + 1) + '. ' : ''}${esc(h.text || '')}</small></span></div>`).join('')}</div></section>` : ''}
+    <div class="g2"><button type="button" class="btn" data-a="skillPractice">Save practice</button><button type="button" class="btn line" data-a="skillNext">Passed, next step</button></div>
+    ${k.step > 0 ? '<button type="button" class="btn ghost sm" style="align-self:flex-start" data-a="skillBack">Go back a step</button>' : ''}</section>` : ''}
+  ${!isNew && !cur && k.steps.length ? '<section class="soft"><b>Skill complete.</b><span class="muted">Add a new step below to keep progressing.</span><button type="button" class="btn ghost sm" style="align-self:flex-start" data-a="skillBack">Go back a step</button></section>' : ''}
+  ${!isNew ? `<section class="stack" style="gap:0"><div class="between"><span class="label">Practice history${hist.length ? ' · ' + hist.length : ''}</span>${hist.length > 8 ? `<button type="button" class="btn ghost sm" data-a="histAll">${showAll ? 'Show less' : 'Show all'}</button>` : ''}</div>
+    ${hist.length ? `<div class="list">${shown.map((h) => ui.editHist === h.i ? `<div class="soft" style="margin:8px 0;gap:8px"><div class="g2"><label class="f">Date<input id="eh-date" type="date" value="${esc(h.date)}" data-f></label><label class="f">Step<input id="eh-step" type="number" inputmode="numeric" min="1" max="${Math.max(1, k.steps.length)}" value="${esc(h.step + 1)}" data-f></label></div>
+        <label class="f">What you did<input id="eh-text" value="${esc(h.text || '')}" data-f></label>
+        <div class="row"><button type="button" class="btn sm" data-a="histSave" data-i="${h.i}">Save</button><button type="button" class="btn line sm" data-a="histCancel">Cancel</button><button type="button" class="btn ghost sm danger" data-a="histDel" data-i="${h.i}">${ui.armed === 'hist' + h.i ? 'Tap again to delete' : 'Delete entry'}</button></div>
+        ${h.passed ? '<span class="muted">This entry moved you up a step. Deleting it keeps your current step; use Go back a step if you need to.</span>' : ''}</div>`
+      : `<div class="item"><span><b>${esc(fmt(h.date, { weekday: 'short', month: 'short', day: 'numeric' }))} · Step ${h.step + 1}${h.passed ? ' · passed' : ''}</b><small>${esc(practiceLabel(h))}${h.text ? ': ' + esc(h.text) : ''}</small></span><span class="row">${h.sessionId && S.sessions[h.sessionId] ? `<button type="button" class="btn ghost sm" data-a="openSession" data-id="${esc(h.sessionId)}">Session</button>` : ''}<button type="button" class="btn ghost sm" data-a="histEdit" data-i="${h.i}">Edit</button></span></div>`).join('')}</div>`
+      : '<p class="muted" style="padding-top:6px">No practice yet. Save practice above, log it during a session, or log a linked gym exercise.</p>'}</section>` : ''}
   <section class="stack">
     <div class="between"><span class="label">Your pathway${edit ? ' · editing' : ''}</span>${!isNew ? `<button type="button" class="btn ghost sm" data-a="skillEdit">${edit ? 'Done' : 'Edit'}</button>` : ''}</div>
     ${k.steps.map((s, i) => edit ? `<div class="soft" style="gap:6px"><div class="between"><b>Step ${i + 1}</b><span class="row"><button type="button" class="btn ghost sm" data-a="stepUp" data-i="${i}" aria-label="Move step up">Up</button><button type="button" class="btn ghost sm" data-a="stepDown" data-i="${i}" aria-label="Move step down">Down</button><button type="button" class="btn ghost sm danger" data-a="stepDel" data-i="${i}">Delete</button></span></div>
@@ -607,7 +733,8 @@ function vSkill() {
       <select id="sk-link" data-a-change="link"><option value="">Link an exercise…</option>${exList().filter((x) => !x.archived && !(k.linked || []).includes(x.id)).map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}</select></div>
     <button type="button" class="btn line" data-a="skillActive">${k.active ? 'In focus on home (tap to remove)' : 'Put in focus on home'}</button>
     <button type="button" class="btn wide" data-a="saveSkill">${isNew ? 'Create skill' : 'Save settings'}</button>
-    ${!isNew ? `<button type="button" class="btn ghost danger" data-a="archiveSkill">${ui.armed === 'arch' ? 'Tap again to archive' : 'Archive skill'}</button>` : ''}
+    ${!isNew ? `<div class="g2"><button type="button" class="btn line" data-a="archiveSkill">${ui.armed === 'arch' ? 'Tap again to archive' : 'Archive (keeps history)'}</button><button type="button" class="btn line danger" style="border-color:#b3261e" data-a="deleteSkill">${ui.armed === 'delskill' ? 'Tap again: delete forever' : 'Delete skill'}</button></div>
+    <p class="muted">Archiving hides the skill but keeps its practice history, and you can restore it from the Library. Deleting removes the skill and its history for good.</p>` : ''}
   </section>`;
 }
 
@@ -661,8 +788,7 @@ function vStats() {
   const pass = (s) => f === 'all' || f === 'skills' || (f === 'activities' ? isActivity(s.kind) : s.kind === f);
   const ss = sessList().filter((s) => inRange(s, ui.range) && pass(s));
   const minutes = sum(ss.map((s) => Number(s.minutes) || 0));
-  const weeksAll = uniq(ss.filter((s) => s.date).map((s) => monday(s.date)));
-  const onTrack = weeksAll.filter((w) => weekSummary(w).strength >= S.settings.targets.strength).length;
+  const wks = weeksInRange(ui.range); const upWeeks = wks.filter(showedUp).length;
   const cards = [];
   const show = (tags) => f === 'all' || tags.includes(f) || (tags.includes('activities') && isActivity(f));
   if (show(['all'])) cards.push(calendarCard(ss));
@@ -671,15 +797,18 @@ function vStats() {
   if (isActivity(f)) cards.push(typeCard(f, ss));
   if (show(['skills'])) cards.push(skillsCard());
   if (f === 'all') cards.push(smallCards(ss));
+  if (f === 'all') { const ms = milestones().filter((m) => m.date >= (rangeStart(ui.range) || '0000')).slice(0, 8); cards.push(`<section class="stack" style="gap:0"><div class="between" style="margin-bottom:4px"><h2>Milestones</h2><button type="button" class="btn ghost" data-a="history" data-k="milestones">See all</button></div>${ms.length ? milestoneList(ms) : '<p class="muted">None in this time range yet.</p>'}</section>`); }
+  const story = f === 'all' ? highlights(ui.range) : [];
   const mine = Object.entries(S.insights);
   return `<div class="between" style="align-items:flex-end"><h1>Stats</h1><button type="button" class="btn" data-a="newInsight">+ Build insight</button></div>
   <button type="button" class="btn line" style="align-self:flex-start" data-a="history" data-k="all">See every session logged</button>
   <div class="seg">${RANGES.map(([k, l]) => `<button type="button" class="${ui.range === k ? 'on' : ''}" data-a="range" data-k="${k}">${l}</button>`).join('')}</div>
   <div class="row">${filters.map(([k, l]) => chip(l, f === k, `data-a="filter" data-k="${esc(k)}"`)).join('')}</div>
-  <section class="g3" style="padding-bottom:8px;border-bottom:2px solid var(--ink)">
-    <div><span class="num">${ss.length}</span><div style="font-size:13px;font-weight:600">Sessions</div></div>
-    <div><span class="num">${minutes >= 60 ? Math.round(minutes / 6) / 10 + 'h' : minutes + 'm'}</span><div style="font-size:13px;font-weight:600">Logged time</div></div>
-    <div><span class="num">${weeksAll.length ? Math.round(onTrack / weeksAll.length * 100) + '%' : '–'}</span><div style="font-size:13px;font-weight:600">Weeks on track</div></div>
+  ${story.length ? `<section class="stack" style="gap:8px">${story.map((x, i) => `<div class="${i === 0 ? 'dark' : 'soft'}" style="gap:4px"><span style="font:800 ${i === 0 ? 30 : 24}px/1.05 'Barlow Condensed','Arial Narrow',sans-serif">${esc(x[0])}</span><span class="muted"${i === 0 ? '' : ' style="color:#3a3a3a"'}>${esc(x[1])}</span></div>`).join('')}</section>` : ''}
+  <section class="g3" style="padding:8px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)">
+    <div><span class="num" style="font-size:26px">${ss.length}</span><div style="font-size:12px;font-weight:600;color:var(--sub)">Sessions</div></div>
+    <div><span class="num" style="font-size:26px">${minutes >= 60 ? Math.round(minutes / 6) / 10 + 'h' : minutes + 'm'}</span><div style="font-size:12px;font-weight:600;color:var(--sub)">Logged time</div></div>
+    <div><span class="num" style="font-size:26px">${wks.length ? upWeeks + '/' + wks.length : '–'}</span><div style="font-size:12px;font-weight:600;color:var(--sub)">Weeks you showed up</div></div>
   </section>
   ${cards.filter(Boolean).join('')}
   <section class="stack"><div class="between"><h2>Your insights</h2><span class="muted">Made by you</span></div>
@@ -688,11 +817,12 @@ function vStats() {
 }
 function calendarCard(ss) {
   const t = today(); const start = addDays(monday(t), -35);
-  const by = {}; ss.filter((s) => s.date).forEach((s) => { const c = s.kind === 'gym' ? 'g' : isActivity(s.kind) ? 'a' : 'm'; if (!by[s.date] || c === 'g') by[s.date] = c; });
-  const col = { g: 'var(--ink)', a: 'var(--acc)', m: '#9a9a9a' };
+  const rank = { g: 4, a: 3, m: 2, r: 1 };
+  const by = {}; ss.filter((s) => s.date).forEach((s) => { const c = s.kind === 'gym' ? 'g' : isActivity(s.kind) ? 'a' : s.kind === 'rest' ? 'r' : 'm'; if (!by[s.date] || rank[c] > rank[by[s.date]]) by[s.date] = c; });
+  const col = { g: 'var(--ink)', a: 'var(--acc)', m: '#9a9a9a', r: '#dcdcdc' };
   const cells = Array.from({ length: 42 }, (_, i) => { const d = addDays(start, i); const c = by[d]; return `<div title="${esc(fmt(d))}" style="${c ? 'background:' + col[c] + ';border-color:' + col[c] : ''}${d > t ? ';opacity:.35' : ''}"></div>`; }).join('');
   return `<section class="stack"><h2>Every session, last 6 weeks</h2><div class="cal">${cells}</div>
-    <div class="legend"><span><i class="sw" style="background:var(--ink)"></i>Strength</span><span><i class="sw" style="background:var(--acc)"></i>Activity</span><span><i class="sw" style="background:#9a9a9a"></i>Mobility or skill</span><span><i class="sw"></i>Rest</span></div></section>`;
+    <div class="legend"><span><i class="sw" style="background:var(--ink)"></i>Strength</span><span><i class="sw" style="background:var(--acc)"></i>Activity</span><span><i class="sw" style="background:#9a9a9a"></i>Mobility or skill</span><span><i class="sw" style="background:#dcdcdc"></i>Planned rest</span><span><i class="sw"></i>Nothing logged</span></div></section>`;
 }
 function liftCard() {
   const counts = {}; sessList().forEach((s) => (s.entries || []).forEach((e) => { const ex = S.exercises[e.ex]; if (ex && ['w', 'd'].includes(ex.measure) && e.sets.some((x) => x.w != null)) counts[e.ex] = (counts[e.ex] || 0) + 1; }));
@@ -711,7 +841,8 @@ function patternSets(days) {
 function patternCard() {
   const c = patternSets(28); const rows = PATTERNS.map((p) => [p, c[p]]);
   const minP = rows.slice().sort((a, b) => a[1] - b[1])[0];
-  const title = sum(rows.map((r) => r[1])) ? minP[0] + ' is your gap' : 'Pattern balance';
+  const zeros = rows.filter((r) => !r[1]).map((r) => r[0]);
+  const title = !sum(rows.map((r) => r[1])) ? 'Pattern balance' : zeros.length > 1 ? 'Not trained lately: ' + zeros.join(', ').toLowerCase() : minP[0] + ' could use some love';
   return `<section class="stack"><div class="between"><h2>${esc(title)}</h2><span class="muted">Sets, last 4 weeks</span></div>${hbars(rows, { accentKey: sum(rows.map((r) => r[1])) ? minP[0] : null })}</section>`;
 }
 function ratioCard() {
@@ -877,7 +1008,7 @@ function vInsight() {
 /* ================= SETTINGS ================= */
 function vSettings() {
   const b = S.settings.block, tg = S.settings.targets;
-  const kinds = ['gym', 'calisthenics', 'mobility'].concat(typeList().map((t) => t.id));
+  const kinds = ['gym', 'calisthenics', 'mobility', 'rest'].concat(typeList().map((t) => t.id));
   return `${backBtn('Back')}
   <h1>Settings</h1>
   <section class="stack"><h2>Training block</h2>
@@ -886,6 +1017,8 @@ function vSettings() {
   <section class="stack"><h2>Minimum week</h2>
     <div class="g3"><label class="f">Strength sessions<input id="set-str" type="number" inputmode="numeric" value="${esc(tg.strength)}" data-f></label><label class="f">Mobility days<input id="set-mob" type="number" inputmode="numeric" value="${esc(tg.mobility)}" data-f></label><label class="f">Activity minutes a week<input id="set-act" type="number" inputmode="numeric" value="${esc(tg.activity)}" data-f></label></div>
     <button type="button" class="btn" data-a="saveSettings">Save block and targets</button></section>
+  <section class="stack"><h2>Quiet mode</h2><p class="muted">Hides numbers on the home screen and shows plain words instead, for weeks when you just want to move. Stats still has everything.</p>
+    <button type="button" class="btn line" style="justify-content:space-between;border-radius:12px;${S.settings.quiet ? 'background:var(--ink);color:#fff' : ''}" data-a="quiet">Quiet mode<span>${S.settings.quiet ? 'On' : 'Off'}</span></button></section>
   <section class="stack"><h2>Home shortcuts</h2><p class="muted">Tap to add or remove. They show in the order you pick them.</p>
     <div class="row">${kinds.map((k) => chip(kindName(k), S.settings.quick.includes(k), `data-a="quickToggle" data-k="${esc(k)}"`)).join('')}</div></section>
   <section class="stack"><h2>Workout templates</h2>
@@ -901,14 +1034,14 @@ function vSettings() {
 document.addEventListener('click', (ev) => {
   const t = ev.target.closest('[data-a]'); if (!t || t.tagName === 'SELECT' || (t.tagName === 'INPUT' && t.type !== 'button')) return;
   const a = t.dataset.a; const d = t.dataset;
-  if (!['deleteSession', 'discardDraft', 'archiveSkill', 'hideType', 'deleteInsight', 'tplDelete'].includes(a)) ui.armed = null;
+  if (!['deleteSession', 'discardDraft', 'archiveSkill', 'deleteSkill', 'histDel', 'hideType', 'deleteInsight', 'tplDelete'].includes(a)) ui.armed = null;
   const act = ACTIONS[a]; if (act) act(t, d);
 });
 const mut = (fn) => { if (!ready) { toast('Loading your data first, one moment'); return; } fn(); save(); render(); };
 const ACTIONS = {
   nav: (t, d) => go(d.v || 'home'),
   log: (t, d) => startLog(d.k || null, d.t),
-  kind: (t, d) => { const dr = draft(); const keep = dr.entries; Object.assign(dr, newDraft(d.k), { date: dr.date, entries: keep, note: dr.note, minutes: dr.minutes }); save(); render(); },
+  kind: (t, d) => { const dr = draft(); const keep = { date: dr.date, entries: dr.entries, note: dr.note, minutes: dr.minutes, effort: dr.effort, mood: dr.mood, editing: dr.editing, block: dr.block, week: dr.week, template: dr.template }; Object.assign(dr, newDraft(d.k), keep); save(); render(); },
   useTpl: (t, d) => { const dr = draft(); dr.template = d.id; dr.entries = S.templates[d.id].items.filter((id) => S.exercises[id]).map((id) => ({ ex: id, sets: blankSets(id) })); save(); render(); },
   addPat: (t, d) => { ui.addPat = ui.addPat === d.p ? null : d.p; ui.addSearch = ''; render(); },
   addEntry: (t, d) => { draft().entries.push({ ex: d.id, sets: blankSets(d.id) }); save(); render(); toast(S.exercises[d.id].name + ' added'); },
@@ -925,17 +1058,49 @@ const ACTIONS = {
   effort: (t, d) => { const dr = draft(); dr.effort = dr.effort === +d.i ? null : +d.i; save(); render(); },
   mood: (t, d) => { const dr = draft(); dr.mood = dr.mood === +d.i ? null : +d.i; save(); render(); },
   skillPass: (t, d) => { const l = draft().skillLogs; l[d.id] = l[d.id] || {}; l[d.id].passed = !l[d.id].passed; save(); render(); },
-  discardDraft: () => { if (ui.armed !== 'discard') { ui.armed = 'discard'; render(); return; } S.draft = null; save(); go('home'); },
+  discardDraft: () => {
+    if (S.draft && S.draft.editing) { const id = S.draft.editing; endEdit(); save(); go('session', { sessionId: id }); return; }
+    if (ui.armed !== 'discard') { ui.armed = 'discard'; render(); return; } S.draft = null; save(); go('home');
+  },
+  editSession: (t, d) => {
+    if (!ready) { toast('Loading your data first, one moment'); return; }
+    if (S.draft && !S.draft.editing && draftHasContent(S.draft)) S.parked = S.draft;
+    S.draft = draftFromSession(d.id); save(); go('log');
+  },
   saveSession: () => { if (!ready) { toast('Loading your data first, one moment'); return; } saveSession(); },
   newType: () => go('builder', { builder: builderFrom(null) }),
   editType: (t, d) => go('builder', { builder: builderFrom(Object.assign({ id: d.id }, S.types[d.id])) }),
   newSkill: () => go('skill', { skillId: '__new', skillEdit: true, prev: ['log', 'library'].includes(ui.view) ? ui.view : 'library', newSkill: { name: '', sport: 'Calisthenics', steps: [], linked: [], step: 0, history: [], active: true } }),
-  openSkill: (t, d) => go('skill', { skillId: d.id, skillEdit: false, prev: ['log', 'home', 'library'].includes(ui.view) ? ui.view : 'library' }),
+  openSkill: (t, d) => go('skill', { skillId: d.id, skillEdit: false, editHist: null, histAll: false, prev: ['log', 'home', 'library', 'history', 'session'].includes(ui.view) ? ui.view : 'library' }),
+  skillReorder: () => { ui.skillReorder = !ui.skillReorder; render(); },
+  skillMove: (t, d) => mut(() => {
+    const k = S.skills[d.id]; const g = skillList().filter((x) => x.sport === k.sport);
+    const i = g.findIndex((x) => x.id === d.id); const j = i + Number(d.dir); if (j < 0 || j >= g.length) return;
+    skillList().forEach((x, n) => { S.skills[x.id].order = n; }); // make the numbers tidy first
+    const a = S.skills[g[i].id], b = S.skills[g[j].id]; const o = a.order; a.order = b.order; b.order = o;
+  }),
+  restoreSkill: (t, d) => mut(() => { S.skills[d.id].archived = false; toast(S.skills[d.id].name + ' restored'); }),
+  deleteSkill: () => { if (ui.armed !== 'delskill') { ui.armed = 'delskill'; render(); return; } const n = S.skills[ui.skillId].name; mut(() => { delete S.skills[ui.skillId]; }); go('library', { libTab: 'skills' }); toast(n + ' deleted'); },
+  skillBack: () => mut(() => { const k = S.skills[ui.skillId]; k.step = Math.max(0, k.step - 1); toast('Back to step ' + (k.step + 1)); }),
+  histAll: () => { ui.histAll = !ui.histAll; render(); },
+  histEdit: (t, d) => { ui.editHist = +d.i; ['eh-date', 'eh-step', 'eh-text'].forEach((x) => delete ui.form[x]); render(); },
+  histCancel: () => { ui.editHist = null; render(); },
+  histSave: (t, d) => mut(() => {
+    const k = S.skills[ui.skillId]; const h = k.history[+d.i]; const v = (id) => (($('#' + id) || {}).value || '').trim();
+    h.date = v('eh-date') || h.date; h.text = v('eh-text'); const st = num(v('eh-step')); if (st) h.step = Math.max(0, Math.min(Math.max(0, k.steps.length - 1), st - 1));
+    ui.editHist = null; ['eh-date', 'eh-step', 'eh-text'].forEach((x) => delete ui.form[x]); toast('Entry updated');
+  }),
+  histDel: (t, d) => { if (ui.armed !== 'hist' + d.i) { ui.armed = 'hist' + d.i; render(); return; } mut(() => { S.skills[ui.skillId].history.splice(+d.i, 1); ui.editHist = null; ui.armed = null; toast('Entry deleted'); }); },
   newExercise: () => go('exercise', { exId: null }),
   openExercise: (t, d) => go('exercise', { exId: d.id }),
   openSession: (t, d) => go('session', { sessionId: d.id, prevView: ['history', 'home'].includes(ui.view) ? ui.view : 'home' }),
-  deleteSession: (t, d) => { if (ui.armed !== 'del' + d.id) { ui.armed = 'del' + d.id; render(); return; } mut(() => { delete S.sessions[d.id]; }); go(ui.prevView || 'home'); toast('Session deleted'); },
+  deleteSession: (t, d) => {
+    if (ui.armed !== 'del' + d.id) { ui.armed = 'del' + d.id; render(); return; }
+    mut(() => { delete S.sessions[d.id]; Object.values(S.skills).forEach((k) => { k.history = (k.history || []).filter((h) => h.sessionId !== d.id || h.passed); }); });
+    go(ui.prevView || 'home'); toast('Session deleted');
+  },
   history: (t, d) => go('history', { hFilter: d.k || 'all' }),
+  quiet: () => mut(() => { S.settings.quiet = !S.settings.quiet; toast(S.settings.quiet ? 'Quiet mode on' : 'Numbers are back'); }),
   hFilter: (t, d) => { ui.hFilter = d.k; render(); },
   skillsLib: () => go('library', { libTab: 'skills', q: '' }),
   backSession: () => go(ui.prevView || 'home'),
@@ -943,7 +1108,7 @@ const ACTIONS = {
   libPat: (t, d) => { ui.libPat = d.p; ui.q = ''; render(); },
   libArea: (t, d) => { ui.libArea = d.p; ui.q = ''; render(); },
   backLib: () => go('library'),
-  backSkill: () => go(ui.prev || 'library'),
+  backSkill: () => go(ui.prev === 'session' && ui.sessionId ? 'session' : ui.prev === 'history' ? 'history' : (ui.prev || 'library')),
   tplToggle: (t, d) => mut(() => { const tp = S.templates[d.id]; const i = tp.items.indexOf(ui.exId); if (i >= 0) tp.items.splice(i, 1); else tp.items.push(ui.exId); }),
   saveExercise: () => mut(() => saveExercise()),
   archiveExercise: () => mut(() => { S.exercises[ui.exId].archived = !S.exercises[ui.exId].archived; }),
@@ -957,7 +1122,7 @@ const ACTIONS = {
   unlink: (t, d) => { const k = curSkill(); k.linked = (k.linked || []).filter((x) => x !== d.id); if (ui.skillId !== '__new') save(); render(); },
   skillActive: () => { const k = curSkill(); k.active = !k.active; if (ui.skillId !== '__new') save(); render(); },
   saveSkill: () => mut(() => saveSkill()),
-  archiveSkill: () => { if (ui.armed !== 'arch') { ui.armed = 'arch'; render(); return; } mut(() => { S.skills[ui.skillId].archived = true; }); go('library'); },
+  archiveSkill: () => { if (ui.armed !== 'arch') { ui.armed = 'arch'; render(); return; } const n = S.skills[ui.skillId].name; mut(() => { S.skills[ui.skillId].archived = true; }); go('library', { libTab: 'skills' }); toast(n + ' archived'); },
   cancelBuilder: () => go(S.draft ? 'log' : 'library'),
   bStyleAdd: () => { const v = (($('#b-newstyle') || {}).value || '').trim(); if (v && !ui.builder.styles.includes(v)) ui.builder.styles.push(v); delete ui.form['b-newstyle']; render(); },
   bStyleDel: (t, d) => { ui.builder.styles.splice(+d.i, 1); render(); },
@@ -1021,10 +1186,15 @@ document.addEventListener('focusout', () => setTimeout(() => { if (pending && !b
 
 /* ---------------- saving things ---------------- */
 function saveSession() {
+  const before = new Set(milestones().map((m) => m.key));
+  const celebrate = () => { const fresh = milestones().filter((m) => !before.has(m.key)); if (fresh.length) setTimeout(() => toast('Milestone: ' + fresh[0].text + (fresh.length > 1 ? ' (+' + (fresh.length - 1) + ' more)' : '')), 2300); };
   const d = draft(); const t = S.types[d.kind];
-  const s = { kind: d.kind, date: d.date || today(), minutes: num(d.minutes), effort: d.effort, mood: d.mood, note: (d.note || '').trim(), ts: Date.now(), template: d.template || null };
+  const ed = d.editing && S.sessions[d.editing] ? S.sessions[d.editing] : null;
+  const s = { kind: d.kind, date: d.date || (ed ? null : today()), minutes: num(d.minutes), effort: d.effort, mood: d.mood, note: (d.note || '').trim(), ts: ed ? ed.ts : Date.now(), template: d.template || null };
+  if (ed && ed.block) { s.block = ed.block; s.week = ed.week; }
+  if (!s.date && !s.block) s.date = today();
   if (d.kind === 'gym') {
-    s.entries = d.entries.map((e) => ({ ex: e.ex, sets: e.sets.filter((x) => x.r != null || x.w != null) })).filter((e) => e.sets.length);
+    s.entries = d.entries.map((e) => Object.assign({ ex: e.ex, sets: e.sets.filter((x) => x.r != null || x.w != null) }, e.note ? { note: e.note } : {})).filter((e) => e.sets.length || e.note);
     if (!s.entries.length) { toast('Log at least one set first'); return; }
   }
   if (d.kind === 'mobility') { s.mob = Object.assign({}, d.mob); if (!Object.keys(s.mob).length && !s.minutes) { toast('Tick at least one move'); return; } }
@@ -1036,22 +1206,30 @@ function saveSession() {
     s.style = style; s.setting = setting; s.fields = {};
     (t.fields || []).forEach((f) => { const v = d.fields[f.id]; if (v != null && v !== '') s.fields[f.id] = ['number', 'distance', 'rating'].includes(f.kind) ? num(v) : v; });
   }
+  if (ed) { // editing: keep the skill practice that was logged with it, and don't count it twice
+    s.skillLogs = ed.skillLogs || [];
+    S.sessions[d.editing] = s; endEdit(); save();
+    toast('Changes saved'); celebrate();
+    go('session', { sessionId: d.editing });
+    return;
+  }
   // skills: explicit logs, plus linked exercises in a gym session
   const src = kindName(d.kind).toLowerCase();
+  const sid = gid();
   s.skillLogs = [];
   Object.entries(d.skillLogs).forEach(([id, l]) => {
     const k = S.skills[id]; if (!k || (!l.text && !l.passed)) return;
-    k.history.push({ date: s.date, step: k.step, text: (l.text || '').trim(), passed: !!l.passed, source: src });
+    k.history.push({ date: s.date, step: k.step, text: (l.text || '').trim(), passed: !!l.passed, source: src, sessionId: sid });
     s.skillLogs.push({ skill: id, step: k.step, text: l.text || '', passed: !!l.passed });
     if (l.passed) k.step = Math.min(k.steps.length, k.step + 1);
   });
   if (d.kind === 'gym') skillList().forEach((k) => {
     if (d.skillLogs[k.id]) return;
     const hits = s.entries.filter((e) => (k.linked || []).includes(e.ex));
-    if (hits.length) k.history.push({ date: s.date, step: k.step, text: hits.map((e) => S.exercises[e.ex].name + ' ' + fmtSets(S.exercises[e.ex], e.sets)).join('; '), passed: false, source: 'gym' });
+    if (hits.length) k.history.push({ date: s.date, step: k.step, text: hits.map((e) => S.exercises[e.ex].name + ' ' + fmtSets(S.exercises[e.ex], e.sets)).join('; '), passed: false, source: 'gym', auto: true, sessionId: sid });
   });
-  S.sessions[gid()] = s; S.draft = null; save();
-  toast(sessionTitle(s) + ' saved');
+  S.sessions[sid] = s; S.draft = null; save();
+  toast(sessionTitle(s) + ' saved'); celebrate();
   go('home');
 }
 function saveExercise() {
@@ -1072,7 +1250,7 @@ function saveSkill() {
   k.steps = (k.steps || []).filter((s) => (s.n || '').trim());
   if (ui.skillId === '__new') {
     const id = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') + '-' + gid().slice(-4);
-    S.skills[id] = { name: k.name, sport: k.sport, cat: k.sport, time: '', steps: k.steps, step: 0, history: [], linked: k.linked || [], active: k.active !== false, archived: false };
+    S.skills[id] = { order: Math.max(-1, ...Object.values(S.skills).map((x) => (x.order == null ? -1 : x.order))) + 1, name: k.name, sport: k.sport, cat: k.sport, time: '', steps: k.steps, step: 0, history: [], linked: k.linked || [], active: k.active !== false, archived: false };
     ui.skillId = id; ui.newSkill = null; ui.skillEdit = false;
   }
   ui.form = {}; toast('Skill saved');
